@@ -101,10 +101,13 @@ export default function ChatScreen() {
   const send = async (raw?: string) => {
     if (!id) return;
     const content = (raw ?? input).trim();
-    if (!content || sending) return;
+    if ((!content && !pendingImage) || sending) return;
     setSending(true);
+    setPhase("generating");
     setErr(null);
     setInput("");
+    const attached = pendingImage;
+    setPendingImage(null);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     // Optimistic user bubble
@@ -112,15 +115,20 @@ export default function ChatScreen() {
       id: `local-${Date.now()}`,
       project_id: id,
       role: "user",
-      content,
+      content: content || "🖼️",
       file_ids: [],
+      image_base64: attached ? `data:${attached.mime};base64,${attached.b64}` : null,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
 
     try {
-      const { job_id, user_message } = await api.sendMessage(id, content);
+      const { job_id, user_message } = await api.sendMessage(
+        id,
+        content || "(görsel eklendi)",
+        attached?.b64,
+      );
       // Swap optimistic with the real user message from the server
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== optimistic.id),
@@ -132,6 +140,9 @@ export default function ChatScreen() {
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         job = await api.getJob(job_id);
+        if (job.phase === "validating" || job.phase === "generating") {
+          setPhase(job.phase);
+        }
         if (job.status !== "pending") break;
       }
       if (!job || job.status === "pending") {
@@ -173,6 +184,36 @@ export default function ChatScreen() {
       setSending(false);
     }
   };
+
+  const pickImage = async () => {
+    try {
+      const perm = await ImagePicker.getMediaLibraryPermissionsAsync();
+      let granted = perm.granted;
+      if (!granted && perm.canAskAgain) {
+        const req = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        granted = req.granted;
+      }
+      if (!granted) {
+        setErr(t("chat.permissionDenied"));
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        base64: true,
+        quality: 0.7,
+        allowsEditing: false,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if (!asset?.base64) return;
+      const mime = asset.mimeType || "image/jpeg";
+      setPendingImage({ b64: asset.base64, mime });
+      Haptics.selectionAsync().catch(() => {});
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
+    }
+  };
+
 
   const deleteProject = async () => {
     if (!id) return;
