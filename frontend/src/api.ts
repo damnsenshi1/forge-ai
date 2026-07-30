@@ -34,6 +34,7 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   file_ids: string[];
+  image_base64?: string | null;
   created_at: string;
 }
 
@@ -62,6 +63,7 @@ export interface JobStatus {
   id: string;
   project_id: string;
   status: 'pending' | 'done' | 'error';
+  phase?: 'generating' | 'validating' | 'done' | 'error';
   result: SendMessageResult | null;
   error: string | null;
   created_at: string;
@@ -81,10 +83,10 @@ export const api = {
 
   listMessages: (projectId: string) =>
     req<Message[]>(`/projects/${projectId}/messages`),
-  sendMessage: (projectId: string, content: string) =>
+  sendMessage: (projectId: string, content: string, imageBase64?: string | null) =>
     req<JobStartResponse>(`/projects/${projectId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, image_base64: imageBase64 ?? null }),
     }),
   getJob: (jobId: string) => req<JobStatus>(`/jobs/${jobId}`),
 

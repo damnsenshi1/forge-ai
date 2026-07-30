@@ -10,7 +10,10 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.autonomousbuilder.nhrnk5"
+      "bundleIdentifier": "com.emergent.autonomousbuilder.nhrnk5",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Share screenshots and mockups with Forge AI"
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +21,10 @@
         "backgroundColor": "#000000"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.autonomousbuilder.nhrnk5"
+      "package": "com.emergent.autonomousbuilder.nhrnk5",
+      "permissions": [
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
     },
     "web": {
       "bundler": "metro",

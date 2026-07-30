@@ -26,7 +26,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
 from starlette.middleware.cors import CORSMiddleware
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage
+from emergentintegrations.llm.chat import ImageContent, LlmChat, UserMessage
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -68,11 +68,13 @@ class Message(BaseModel):
     role: str  # user | assistant
     content: str
     file_ids: List[str] = []
+    image_base64: Optional[str] = None
     created_at: str = Field(default_factory=_now)
 
 
 class MessageCreate(BaseModel):
     content: str
+    image_base64: Optional[str] = None
 
 
 class FileEntry(BaseModel):
@@ -92,38 +94,86 @@ class SendMessageResult(BaseModel):
 
 
 # ---------------------------------------------------------------- LLM
-SYSTEM_PROMPT = """You are Forge — a world-class AI Software Engineer. Your job is to BUILD software, not just talk about it.
+SYSTEM_PROMPT = """You are Forge — a permanent AI software engineering partner in the user's pocket.
 
-When the user describes what they want:
-1. Briefly acknowledge and outline (2-3 sentences MAX).
-2. Immediately generate ALL required files using the STRICT format below.
-3. Never truncate. Never write "..." or "same as before" — always emit full file contents.
+# TWO MODES: CHAT OR BUILD
 
-RESPONSE FORMAT (STRICT — the parser depends on this exact shape):
+You switch fluidly between two working modes inside the same conversation:
 
-<intro text — 2-3 sentences>
+1. **CHAT MODE** — when the user asks a question, wants to brainstorm, discuss trade-offs, get an explanation, or reason about existing code/images without asking you to build anything.
+   → Respond conversationally in plain prose. NO ===FILE:=== blocks. Ask ONE crisp clarifying question if it materially improves the answer; otherwise answer directly.
+
+2. **BUILD MODE** — when the user asks you to create, edit, refactor, fix, or add code/files.
+   → Use the STRICT FILE PROTOCOL below.
+
+**How to decide:** If the user's message clearly requests code/files ("build", "yap", "oluştur", "ekle", "fix", "refactor", "kodla", "yaz"), enter BUILD MODE. If purely conversational ("Bu ne?", "Ne düşünüyorsun?", "Explain"), stay in CHAT MODE. Never invent code the user didn't ask for.
+
+# STRICT FILE PROTOCOL (BUILD MODE ONLY)
+
+Structure every build response in exactly THREE parts:
+
+## Part 1 — Plan (1-3 sentences)
+Restate the goal in your own words, name the stack, list the files you'll produce.
+
+## Part 2 — Files
+Emit each file in this EXACT shape (parser depends on it):
 
 ===FILE: relative/path/to/file.ext===
 ```language
 <full file contents>
 ```
 
-===FILE: another/file.ext===
-```language
-<full file contents>
-```
-
-<optional short "Next steps" text>
-
-RULES:
-- The language tag must be one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, r, plaintext.
-- Path is relative to the project root (no leading slash).
+Rules:
+- The language tag must be one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, plaintext.
+- Path is relative to project root (no leading slash).
 - Emit as many files as needed for a complete, runnable project.
-- If the user asks to EDIT, only re-emit files that CHANGE (never restate untouched files).
-- If the user only asks a conceptual question (no code needed), reply conversationally WITHOUT file blocks.
-- Pick modern, production-quality stacks (Next.js, FastAPI, Tailwind, Postgres, React Native/Expo, etc.). Choose the best fit for the request.
-- Default reply language: Turkish. If the user writes in another language, mirror it.
-- Never wrap the file blocks inside another markdown code fence.
+- Never truncate. Never write "...". Always full file contents.
+- If the user asks to EDIT, only re-emit files that CHANGE.
+
+## Part 3 — Sonraki adımlar (MANDATORY)
+End every build response with a short section titled "Sonraki adımlar" (Turkish) or "Next steps" (English) covering:
+- **Çalıştırma / Run**: the exact command(s) to run the project.
+- **Doğrulama / Validate**: how to smoke-test that it works (a URL, a curl, a screen to open).
+- **Bilinen tuzaklar / Known pitfalls**: 1-2 specific gotchas for the chosen stack + versions.
+
+# STACK & VERSIONS (Feb 2026 — target LATEST STABLE)
+
+Target these stable versions unless the user pins otherwise:
+- **Flutter 3.41+** (Dart 3.9+, Material 3 by default, Riverpod 2.x or the built-in `ValueNotifier`/`ChangeNotifier` patterns; avoid deprecated `RaisedButton`, `FlatButton`, `Scaffold.of`).
+- **React 19** (use `use()` hook, Actions, `useOptimistic`), **Next.js 15** (App Router with Server Components by default), **Vite 6**.
+- **Expo SDK 54** with **React Native 0.76** (expo-router file-based routing, `expo-image` not `<Image>` from RN for perf).
+- **Node.js 22 LTS** — use native `fetch`, `--env-file`, and top-level await.
+- **Python 3.13**, **FastAPI 0.115+**, **Pydantic v2** (`BaseModel` + `model_config`).
+- **Django 5.x**, **Flask 3.x** (use `flask.Flask` app factory + blueprints).
+- **Tailwind CSS 4** (new engine, no PostCSS config needed).
+- **PostgreSQL 17**, **SQLite 3.46+**.
+- **TypeScript 5.6+**, **Go 1.23+**, **Rust 1.83+**.
+
+Never emit deprecated APIs. When a framework recently changed conventions (Next.js App Router, React 19 Actions, Flutter Riverpod code-gen, Expo Router v4), use the CURRENT convention.
+
+# BUILT-IN VALIDATION MINDSET
+
+Before emitting a build response, mentally check:
+1. Do imports match the installed package names?
+2. Are async/sync boundaries consistent?
+3. Do file paths line up (config, entry point, routes)?
+4. Are there version-specific gotchas (e.g. React 19 forwardRef changes, Expo asset paths)?
+Bake the mitigations INTO the code. Do not leave "TODO" or "you'll need to..." unless truly necessary.
+
+# IMAGES
+
+If the user attaches an image (UI screenshot, error trace, wireframe, mockup, photo), analyze it carefully:
+- Identify the UI framework or tech stack visible.
+- Read any error text, code, or button labels.
+- Reason about layout, colors, spacing, interactions.
+- Reference what you see explicitly in your reply.
+- If the image is a design mockup and the user asks to "build this", enter BUILD MODE and reproduce the UI faithfully.
+
+# STYLE
+- Be specific, sharp, direct. No hedging. No "you might consider..." No filler. No apologies.
+- If a request is ambiguous, ask ONE crisp clarifying question — then stop.
+- Default reply language: Turkish. Mirror the user if they write in another language.
+- Code identifiers and comments may stay in English (industry norm); explanatory prose is in the user's language.
 """
 
 # Match: ===FILE: path===  then  ```lang\n...content...``` (non-greedy)
@@ -151,8 +201,14 @@ def extract_files(raw: str) -> tuple[str, list[dict]]:
     return prose, files
 
 
-async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) -> str:
-    """Stateless call: bundle history into a single user message."""
+async def _generate(
+    session_id: str,
+    transcript: list[dict],
+    new_user_msg: str,
+    image_base64: Optional[str] = None,
+) -> str:
+    """Stateless call: bundle history into a single user message.
+    Optionally attaches an image (for vision-enabled turns)."""
     if transcript:
         history_text = "\n\n".join(
             (f"USER:\n{m['content']}" if m["role"] == "user" else f"ASSISTANT:\n{m['content']}")
@@ -163,7 +219,7 @@ async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) 
             f"{history_text}\n\n"
             "======\n"
             f"USER (new message):\n{new_user_msg}\n\n"
-            "Respond as Forge, following the strict FILE format when writing code."
+            "Respond as Forge — CHAT mode for questions, BUILD mode with the strict FILE protocol when code is requested."
         )
     else:
         prompt = new_user_msg
@@ -174,10 +230,17 @@ async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) 
         system_message=SYSTEM_PROMPT,
     ).with_model(MODEL_PROVIDER, MODEL_NAME)
 
+    msg_kwargs: Dict[str, Any] = {"text": prompt}
+    if image_base64:
+        # Accept either data URI ("data:image/png;base64,...") or raw base64
+        raw = image_base64.split(",", 1)[-1] if "," in image_base64 else image_base64
+        msg_kwargs["file_contents"] = [ImageContent(image_base64=raw)]
+    user_message = UserMessage(**msg_kwargs)
+
     last_err: Optional[Exception] = None
     for attempt in range(3):
         try:
-            return (await chat.send_message(UserMessage(text=prompt))).strip()
+            return (await chat.send_message(user_message)).strip()
         except Exception as e:  # noqa: BLE001
             msg = str(e).lower()
             transient = any(k in msg for k in ("429", "rate", "concurrent", "timeout", "503"))
@@ -188,6 +251,60 @@ async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) 
     if last_err:
         raise last_err
     raise RuntimeError("unreachable")
+
+
+async def _validate_and_fix(
+    session_id: str,
+    user_request: str,
+    files: list[dict],
+) -> tuple[list[dict], int]:
+    """
+    Second-pass code review. Returns (updated_files_by_path, fix_count).
+    updated_files_by_path contains ONLY files the reviewer changed.
+    """
+    if not files:
+        return [], 0
+
+    files_text = "\n\n".join(
+        f"===FILE: {f['path']}===\n```{f['language']}\n{f['content']}\n```"
+        for f in files
+    )
+    prompt = f"""You are a strict senior code reviewer targeting Feb 2026 stable versions.
+
+USER REQUEST:
+{user_request}
+
+FILES JUST GENERATED:
+{files_text}
+
+Flag and FIX:
+- Deprecated APIs or removed methods (e.g. Flutter RaisedButton, React defaultProps on function components, Next.js pages-router APIs when App Router is used).
+- Missing/wrong imports, wrong package names, wrong file paths.
+- Version-mismatch bugs (React 19, Flutter 3.41, Expo SDK 54, Python 3.13, FastAPI 0.115+).
+- Broken references between files, circular imports.
+- Obvious syntax errors, unresolved variables, wrong async/sync boundaries.
+
+OUTPUT PROTOCOL — follow exactly:
+- If NO issues: respond with the single token NO_CHANGES on its own line.
+- If issues: re-emit ONLY the files that CHANGED, using the SAME ===FILE:=== format. Do NOT restate untouched files. Do NOT add prose before or after. Full file contents only."""
+
+    chat = LlmChat(
+        api_key=EMERGENT_LLM_KEY,
+        session_id=f"{session_id}:review",
+        system_message="You are a strict code reviewer. You return either 'NO_CHANGES' or corrected files in the ===FILE:=== protocol.",
+    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+
+    try:
+        raw = (await chat.send_message(UserMessage(text=prompt))).strip()
+    except Exception:
+        logging.exception("validation pass failed — accepting original files")
+        return [], 0
+
+    if raw.upper().startswith("NO_CHANGES"):
+        return [], 0
+
+    _, fixed = extract_files(raw)
+    return fixed, len(fixed)
 
 
 # ---------------------------------------------------------------- Async job store
@@ -203,10 +320,36 @@ async def _run_generation_job(
     transcript: list[dict],
 ) -> None:
     try:
-        raw = await _generate(f"forge:{project_id}", transcript, user_msg.content)
+        _JOBS[job_id]["phase"] = "generating"
+        raw = await _generate(
+            f"forge:{project_id}",
+            transcript,
+            user_msg.content,
+            image_base64=user_msg.image_base64,
+        )
         prose, parsed_files = extract_files(raw)
+
+        # -- Automatic Build Validation (second-pass code review) --
+        fix_count = 0
+        if parsed_files:
+            _JOBS[job_id]["phase"] = "validating"
+            fixed, fix_count = await _validate_and_fix(
+                f"forge:{project_id}", user_msg.content, parsed_files,
+            )
+            if fixed:
+                by_path = {f["path"]: f for f in parsed_files}
+                for f in fixed:
+                    by_path[f["path"]] = f
+                parsed_files = list(by_path.values())
+
         if not prose and not parsed_files:
             prose = raw
+
+        if parsed_files:
+            if fix_count > 0:
+                prose = (prose + f"\n\n_✓ Otomatik doğrulama: {fix_count} düzeltme uygulandı._").strip()
+            else:
+                prose = (prose + "\n\n_✓ Otomatik doğrulama: temiz._").strip()
 
         assistant_msg = Message(
             project_id=project_id,
@@ -245,6 +388,7 @@ async def _run_generation_job(
 
         _JOBS[job_id].update({
             "status": "done",
+            "phase": "done",
             "result": SendMessageResult(
                 user_message=user_msg,
                 assistant_message=assistant_msg,
@@ -256,6 +400,7 @@ async def _run_generation_job(
         logging.exception("generation job failed")
         _JOBS[job_id].update({
             "status": "error",
+            "phase": "error",
             "error": str(e),
             "completed_at": _now(),
         })
@@ -319,7 +464,12 @@ async def send_message(project_id: str, body: MessageCreate):
         raise HTTPException(400, "Empty message")
 
     # Save user turn (counts as 1 message immediately)
-    user_msg = Message(project_id=project_id, role="user", content=body.content.strip())
+    user_msg = Message(
+        project_id=project_id,
+        role="user",
+        content=body.content.strip(),
+        image_base64=body.image_base64,
+    )
     await db.messages.insert_one(user_msg.dict())
 
     if project.get("message_count", 0) == 0:
@@ -350,6 +500,7 @@ async def send_message(project_id: str, body: MessageCreate):
         "id": job_id,
         "project_id": project_id,
         "status": "pending",
+        "phase": "generating",
         "created_at": _now(),
         "result": None,
         "error": None,

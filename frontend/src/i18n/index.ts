@@ -49,6 +49,11 @@ const tr: Dict = {
   // Chat screen
   "chat.placeholder": "AI'ya ne yapmasını istediğini yaz…",
   "chat.thinking": "Kod yazılıyor…",
+  "chat.validating": "Kod inceleniyor…",
+  "chat.attach": "Görsel ekle",
+  "chat.attachedImage": "Görsel eklendi",
+  "chat.removeImage": "Görseli kaldır",
+  "chat.permissionDenied": "Galeriye erişim izni verilmedi.",
   "chat.filesCount": "{count} dosya oluşturuldu",
   "chat.viewFiles": "Dosyaları Aç",
   "chat.tapToOpen": "Dosyayı açmak için dokun",
@@ -133,6 +138,11 @@ const en: Dict = {
 
   "chat.placeholder": "Tell the AI what to build…",
   "chat.thinking": "Writing code…",
+  "chat.validating": "Reviewing code…",
+  "chat.attach": "Attach image",
+  "chat.attachedImage": "Image attached",
+  "chat.removeImage": "Remove image",
+  "chat.permissionDenied": "Photo library permission denied.",
   "chat.filesCount": "{count} files generated",
   "chat.viewFiles": "Open files",
   "chat.tapToOpen": "Tap to open",

@@ -9,11 +9,13 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  Image,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as ImagePicker from "expo-image-picker";
 
 import { theme } from "@/src/theme";
 import { api, type Message, type FileEntry } from "@/src/api";
@@ -52,8 +54,10 @@ export default function ChatScreen() {
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<Record<string, FileEntry>>({});
   const [input, setInput] = useState("");
+  const [pendingImage, setPendingImage] = useState<{ b64: string; mime: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [phase, setPhase] = useState<"generating" | "validating">("generating");
   const [err, setErr] = useState<string | null>(null);
   const seedFiredRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
@@ -240,7 +244,9 @@ export default function ChatScreen() {
             {sending && (
               <View style={styles.thinking} testID="thinking-indicator">
                 <ActivityIndicator size="small" color={theme.color.brand} />
-                <Text style={styles.thinkingText}>{t("chat.thinking")}</Text>
+                <Text style={styles.thinkingText}>
+                  {phase === "validating" ? t("chat.validating") : t("chat.thinking")}
+                </Text>
               </View>
             )}
 
@@ -254,29 +260,61 @@ export default function ChatScreen() {
         )}
 
         <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-          <TextInput
-            testID="chat-input"
-            value={input}
-            onChangeText={setInput}
-            placeholder={t("chat.placeholder")}
-            placeholderTextColor={theme.color.textFaint}
-            style={styles.input}
-            multiline
-            maxLength={2000}
-            editable={!sending}
-          />
-          <Pressable
-            testID="chat-send"
-            onPress={() => send()}
-            disabled={sending || !input.trim()}
-            style={({ pressed }) => [
-              styles.sendBtn,
-              (sending || !input.trim()) && { opacity: 0.4 },
-              pressed && { transform: [{ scale: 0.94 }] },
-            ]}
-          >
-            <Ionicons name="arrow-up" size={20} color="#fff" />
-          </Pressable>
+          {pendingImage && (
+            <View style={styles.attachedRow}>
+              <Image
+                source={{ uri: `data:${pendingImage.mime};base64,${pendingImage.b64}` }}
+                style={styles.attachedThumb}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.attachedLabel}>{t("chat.attachedImage")}</Text>
+              </View>
+              <Pressable
+                testID="chat-remove-image"
+                onPress={() => setPendingImage(null)}
+                hitSlop={12}
+              >
+                <Ionicons name="close-circle" size={22} color={theme.color.textFaint} />
+              </Pressable>
+            </View>
+          )}
+          <View style={styles.inputRow}>
+            <Pressable
+              testID="chat-attach"
+              onPress={pickImage}
+              disabled={sending}
+              style={({ pressed }) => [
+                styles.attachBtn,
+                sending && { opacity: 0.4 },
+                pressed && { transform: [{ scale: 0.94 }] },
+              ]}
+            >
+              <Ionicons name="image-outline" size={22} color={theme.color.textDim} />
+            </Pressable>
+            <TextInput
+              testID="chat-input"
+              value={input}
+              onChangeText={setInput}
+              placeholder={t("chat.placeholder")}
+              placeholderTextColor={theme.color.textFaint}
+              style={styles.input}
+              multiline
+              maxLength={2000}
+              editable={!sending}
+            />
+            <Pressable
+              testID="chat-send"
+              onPress={() => send()}
+              disabled={sending || (!input.trim() && !pendingImage)}
+              style={({ pressed }) => [
+                styles.sendBtn,
+                (sending || (!input.trim() && !pendingImage)) && { opacity: 0.4 },
+                pressed && { transform: [{ scale: 0.94 }] },
+              ]}
+            >
+              <Ionicons name="arrow-up" size={20} color="#fff" />
+            </Pressable>
+          </View>
         </View>
       </KeyboardAvoidingView>
     </View>
