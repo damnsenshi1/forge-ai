@@ -1,0 +1,160 @@
+{
+  "app_name": "Cofounder OS",
+  "personality": "7 Dark-First Utility structure with 6 Glass / Luxe surfaces",
+  "personality_one_liner": "A high-end, premium command center for founders that blends Stripe-like data precision with Apple-grade tactility and fluid glass surfaces.",
+  "color": {
+    "surface": "#0A0A0A",
+    "onSurface": "#EDEDED",
+    "surfaceSecondary": "#141414",
+    "onSurfaceSecondary": "#A1A1AA",
+    "surfaceTertiary": "#262626",
+    "onSurfaceTertiary": "#D4D4D8",
+    "surfaceInverse": "#FAFAFA",
+    "onSurfaceInverse": "#0A0A0A",
+    "brand": "#E54D2E",
+    "brandPrimary": "#E54D2E",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#FF7B54",
+    "onBrandSecondary": "#3D1408",
+    "brandTertiary": "#3E1C16",
+    "onBrandTertiary": "#FFB3A0",
+    "success": "#30A46C",
+    "onSuccess": "#0F3824",
+    "warning": "#F5D90A",
+    "onWarning": "#403803",
+    "error": "#E5484D",
+    "onError": "#3D1013",
+    "info": "#8D8D8D",
+    "onInfo": "#1A1A1A",
+    "border": "#262626",
+    "borderStrong": "#3E3E3E",
+    "divider": "#1F1F1F"
+  },
+  "typography": {
+    "displayFontFamily": "Geist",
+    "textFontFamily": "Geist",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Maintain dense but crisp data layouts. Use tight padding for metrics, generous padding for containers. No empty half-widths.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": "1",
+  "navigation": "bottom_tabs",
+  "icon_set": "Phosphor",
+  "glassmorphism": {
+    "enabled": "true",
+    "do's": [
+      "Apply to sticky headers, tab bars, bottom sheets, and the floating Cmd+K FAB.",
+      "Use strong tint base (>=75% surface) under blur for absolute readability.",
+      "Apply to premium feature cards paired with subtle background imagery."
+    ],
+    "dont's": [
+      "Never blur body content, data tables, or form inputs.",
+      "Avoid stacking multiple blurred surfaces on top of each other."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Projects Dashboard",
+      "purpose": "Global overview of active startups, total PMF score, and a quick-action Cmd+K entry point.",
+      "states": {
+        "loading": "Skeleton rows with subtle pulse on surfaceSecondary",
+        "empty": "Glass-tinted illustration of a blank canvas + 'Initialize your first venture' button",
+        "error": "Muted error text with a crisp 'Retry connection' button"
+      },
+      "layout": "Hero stat at the top. Secondary strip with 3 compact KPI cards (velocity, tasks). Vertical list of Project Cards below. A floating, glass-morphed pill FAB at bottom center for 'Cmd+K' actions."
+    },
+    {
+      "name": "Project Workspace",
+      "purpose": "The core AI interaction zone containing the PMF dial, 10x Moat Matrix, and streaming AI execution plan.",
+      "states": {
+        "loading": "Abstract metallic shimmer placeholder",
+        "empty": "Prompt suggestions to generate initial startup artifacts",
+        "error": "Subtle amber warning block with 'Re-run AI' CTA"
+      },
+      "layout": "Top sticky glass header with project name. Segmented control for Tabs (Plan, PMF, Moat). PMF tab features a large, tactile dial UI. Plan tab uses a timeline/stepper layout with streaming typewriter text blocks."
+    },
+    {
+      "name": "Decision Journal",
+      "purpose": "A timeline of choices categorized by Type 1 (irreversible) and Type 2 (reversible).",
+      "states": {
+        "loading": "Timeline skeleton",
+        "empty": "Minimalist 'Log your first decision' block",
+        "error": "Error toast inline with timeline"
+      },
+      "layout": "Sticky filter row (All, Type 1, Type 2) with glass effect. Vertical timeline feed. Each card explicitly tags decision type with high-contrast text tags."
+    },
+    {
+      "name": "Insights",
+      "purpose": "Founder metrics, growth loops, and velocity analytics in a high-density, uncluttered view.",
+      "states": {
+        "loading": "Empty chart grids",
+        "empty": "Awaiting data collection message",
+        "error": "Failed to load metrics warning"
+      },
+      "layout": "Grid of compact, dense data blocks. Sparklines in brandPrimary (#E54D2E). Clean horizontal dividers (1pt border). Drill-down via bottom-sheet tap."
+    }
+  ],
+  "haptics": {
+    "tab_press": "light",
+    "button_press": "medium",
+    "switch_toggle": "light",
+    "success_action": "success",
+    "error_action": "error",
+    "ai_stream_complete": "success",
+    "dial_turn": "selection"
+  },
+  "images": {
+    "hero_background": {
+      "url": "https://images.unsplash.com/photo-1762281749806-213ae55fef28?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA0MTJ8MHwxfHNlYXJjaHwzfHxhYnN0cmFjdCUyMGZsdWlkJTIwM2QlMjBkYXJrJTIwdGV4dHVyZXxlbnwwfHx8fDE3ODQ2OTc0MzN8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Abstract metallic fluid texture"
+    },
+    "workspace_empty_state": {
+      "url": "https://images.unsplash.com/photo-1467232004584-a241de8bcf5d",
+      "alt": "Minimalist dark workspace with glowing code screen"
+    },
+    "founder_avatar": {
+      "url": "https://images.unsplash.com/photo-1764546373114-2d7a87221733?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzl8MHwxfHNlYXJjaHwxfHxzdGFydHVwJTIwZm91bmRlciUyMGRhcmslMjBiYWNrZ3JvdW5kfGVufDB8fHx8MTc4MjA2MDI0MXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Smiling founder in dark setting"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly adhere to the dark-first utility theme with #0A0A0A background and an ember/rust accent (#E54D2E). Do not use any blue, purple, or generic AI colors.",
+    "Implement the PMF Score dial and streaming AI responses with smooth Reanimated transitions and corresponding haptic feedback.",
+    "Ensure every image used as a background has a vertical linear-gradient scrim (top to bottom, transparent -> 75% surface) so overlaid text remains WCAG compliant.",
+    "For the global action sheet (Cmd+K), use a floating glass-morphed pill or FAB at the bottom center of the Projects Dashboard that triggers a BottomSheet.",
+    "Maintain Stripe-level craftsmanship: 1pt borders, crisp Geist typography, tight padding on compact KPI cards, and clear state microinteractions (pressed, disabled).",
+    "Apply 'Apple-tactility' by binding subtle haptics to all significant interactions (tab switches, AI completion, logging decisions)."
+  ]
+}
