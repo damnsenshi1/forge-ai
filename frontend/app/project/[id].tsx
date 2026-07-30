@@ -116,17 +116,51 @@ export default function ChatScreen() {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
 
     try {
-      const res = await api.sendMessage(id, content);
-      setMessages((prev) =>
-        [...prev.filter((m) => m.id !== optimistic.id), res.user_message, res.assistant_message]
-      );
-      setFiles((prev) => {
-        const next = { ...prev };
-        for (const f of res.files) next[f.id] = f;
-        return next;
-      });
+      const { job_id, user_message } = await api.sendMessage(id, content);
+      // Swap optimistic with the real user message from the server
+      setMessages((prev) => [
+        ...prev.filter((m) => m.id !== optimistic.id),
+        user_message,
+      ]);
+
+      // Poll job until done (max ~4 minutes)
+      let job: Awaited<ReturnType<typeof api.getJob>> | null = null;
+      for (let i = 0; i < 120; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        job = await api.getJob(job_id);
+        if (job.status !== "pending") break;
+      }
+      if (!job || job.status === "pending") {
+        throw new Error(t("errors.sendFailed"));
+      }
+      if (job.status === "error") {
+        throw new Error(job.error ?? t("errors.sendFailed"));
+      }
+
+      const done = job.result;
+      if (!done) throw new Error(t("errors.sendFailed"));
+
+      if (done.assistant_message) {
+        setMessages((prev) => [...prev, done.assistant_message]);
+      }
+      const doneFiles = Array.isArray(done.files) ? done.files : [];
+      if (doneFiles.length > 0) {
+        setFiles((prev) => {
+          const next = { ...prev };
+          for (const f of doneFiles) {
+            if (f && f.id) next[f.id] = f;
+          }
+          return next;
+        });
+      }
+
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
+
+      // Refresh project (auto-title updates on first turn)
+      try {
+        setProject(await api.getProject(id));
+      } catch {}
     } catch (e: any) {
       setErr(e?.message ?? t("errors.sendFailed"));
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
@@ -196,7 +230,9 @@ export default function ChatScreen() {
               <Bubble
                 key={m.id}
                 message={m}
-                files={m.file_ids.map((id) => files[id]).filter(Boolean) as FileEntry[]}
+                files={(m.file_ids ?? [])
+                  .map((fid) => files[fid])
+                  .filter(Boolean) as FileEntry[]}
                 onOpenFile={(fid) => router.push(`/file/${fid}`)}
               />
             ))}
@@ -263,7 +299,7 @@ function Bubble({
           {message.content}
         </Text>
       </View>
-      {!isUser && files.length > 0 && (
+      {!isUser && Array.isArray(files) && files.length > 0 && (
         <View style={styles.filesWrap}>
           <Text style={styles.filesLabel}>
             {t("chat.filesCount", { count: files.length })}

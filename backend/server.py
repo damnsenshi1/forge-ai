@@ -88,7 +88,7 @@ class FileEntry(BaseModel):
 class SendMessageResult(BaseModel):
     user_message: Message
     assistant_message: Message
-    files: List[FileEntry]
+    files: List[FileEntry] = []
 
 
 # ---------------------------------------------------------------- LLM

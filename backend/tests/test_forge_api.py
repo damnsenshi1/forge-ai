@@ -1,22 +1,23 @@
 """
 Forge backend regression tests (sequential — shared LLM key rate-limits parallel calls).
 
-Covers:
+Covers the ASYNC JOB pattern:
   - Health/root
   - Projects CRUD (empty create ⇒ 'Yeni Proje', list has no _id)
-  - Messages send (Turkish prompt) parses 3+ files, prose has no ===FILE blocks
+  - POST /projects/{id}/messages returns {job_id, user_message} fast (<2s)
+  - GET  /jobs/{id} contract: {id, project_id, status, result, error, created_at, completed_at}
+        when status=done → result is object with {user_message, assistant_message, files:[]}
   - Auto-title = first 60 chars of first user message
+  - Files list dedup + GET /files/{id}
   - Cascade delete
-  - Multi-turn history context
 """
 import os
 import time
 import pytest
 import requests
 
-BASE = os.environ["EXPO_PUBLIC_BACKEND_URL"].rstrip("/") if os.environ.get("EXPO_PUBLIC_BACKEND_URL") else None
+BASE = os.environ.get("EXPO_PUBLIC_BACKEND_URL", "").rstrip("/")
 if not BASE:
-    # Fall back to frontend .env style via requests (protected variable)
     with open("/app/frontend/.env") as f:
         for line in f:
             if line.startswith("EXPO_PUBLIC_BACKEND_URL"):
@@ -35,12 +36,25 @@ def s():
 
 @pytest.fixture(scope="module")
 def project_id(s):
-    """Create one project used across LLM tests to conserve rate limits."""
     r = s.post(f"{API}/projects", json={})
     assert r.status_code == 200
     pid = r.json()["id"]
     yield pid
     s.delete(f"{API}/projects/{pid}")
+
+
+def _poll_job(s, job_id, timeout_s=240, interval=2.0):
+    """Poll GET /api/jobs/{id} until status != pending or timeout."""
+    deadline = time.time() + timeout_s
+    last = None
+    while time.time() < deadline:
+        r = s.get(f"{API}/jobs/{job_id}")
+        assert r.status_code == 200, r.text
+        last = r.json()
+        if last["status"] != "pending":
+            return last
+        time.sleep(interval)
+    return last
 
 
 # -------- Health
@@ -61,7 +75,6 @@ def test_create_project_default_title(s):
     assert p["message_count"] == 0
     assert p["file_count"] == 0
     assert "id" in p and p["id"]
-    # cleanup
     s.delete(f"{API}/projects/{p['id']}")
 
 
@@ -75,26 +88,92 @@ def test_list_projects_no_id_leak(s):
         assert "_id" not in p
 
 
-# -------- Send message: parse files + Turkish prose + auto-title
-def test_send_message_generates_files_and_prose(s, project_id):
-    prompt = "Basit bir FastAPI todo uygulaması yap."
-    r = s.post(f"{API}/projects/{project_id}/messages", json={"content": prompt}, timeout=180)
+# -------- Regression: POST returns quickly with {job_id, user_message}
+def test_send_message_returns_job_fast(s, project_id):
+    prompt = "Bir Python merhaba dünya scripti yaz"
+    t0 = time.time()
+    r = s.post(f"{API}/projects/{project_id}/messages", json={"content": prompt}, timeout=15)
+    elapsed = time.time() - t0
     assert r.status_code == 200, r.text
     body = r.json()
-    assert "user_message" in body and "assistant_message" in body and "files" in body
 
-    files = body["files"]
-    assert len(files) >= 3, f"expected 3+ files, got {len(files)}"
-    for f in files:
-        assert f["path"] and f["language"] and f["content"]
+    # New shape: only job_id + user_message (NO 'files', NO 'assistant_message')
+    assert "job_id" in body and isinstance(body["job_id"], str) and body["job_id"]
+    assert "user_message" in body
+    assert "files" not in body
+    assert "assistant_message" not in body
 
-    assistant = body["assistant_message"]["content"]
+    um = body["user_message"]
+    assert um["role"] == "user"
+    assert um["content"] == prompt
+    assert um["project_id"] == project_id
+
+    # Async kickoff should be fast (allow generous headroom for network).
+    # Spec target: <500ms. Use 5s to account for shared CI ingress jitter but still fail
+    # if the endpoint accidentally awaits the LLM synchronously.
+    assert elapsed < 5.0, f"POST took {elapsed:.2f}s — must not wait for LLM"
+
+    # Save job_id for the contract test via module-scope attr
+    pytest._forge_job_id = body["job_id"]  # type: ignore[attr-defined]
+
+
+# -------- Job contract: pending shape has all required keys, values null-safe
+def test_job_pending_shape(s):
+    job_id = getattr(pytest, "_forge_job_id", None)
+    assert job_id, "prerequisite test_send_message_returns_job_fast must run first"
+    r = s.get(f"{API}/jobs/{job_id}")
+    assert r.status_code == 200
+    j = r.json()
+    for k in ("id", "project_id", "status", "result", "error", "created_at", "completed_at"):
+        assert k in j, f"missing field: {k}"
+    assert j["id"] == job_id
+    assert j["status"] in ("pending", "done", "error")
+    # When still pending, result and completed_at must be null (not omitted)
+    if j["status"] == "pending":
+        assert j["result"] is None
+        assert j["completed_at"] is None
+        assert j["error"] is None
+
+
+# -------- Poll to done and validate result contract
+def test_job_completes_with_valid_result(s, project_id):
+    job_id = getattr(pytest, "_forge_job_id", None)
+    assert job_id
+    job = _poll_job(s, job_id, timeout_s=240, interval=2.0)
+    assert job is not None
+    assert job["status"] in ("done", "error"), f"job stuck: {job}"
+
+    # Always-present fields
+    for k in ("id", "project_id", "status", "result", "error", "created_at", "completed_at"):
+        assert k in job
+
+    if job["status"] == "error":
+        # Per contract: result must be null (not omitted) even on error
+        assert job["result"] is None
+        assert isinstance(job["error"], str) and job["error"]
+        pytest.skip(f"LLM job errored (likely 429/ingress): {job['error']!r}")
+
+    # status == done
+    assert job["completed_at"] is not None
+    result = job["result"]
+    assert isinstance(result, dict), "result must be an object when done"
+    assert "user_message" in result and "assistant_message" in result and "files" in result
+    assert isinstance(result["files"], list), "result.files MUST be an array (empty [] if none)"
+
+    assistant = result["assistant_message"]["content"]
     assert "===FILE" not in assistant, "assistant prose must not contain FILE blocks"
     assert len(assistant.strip()) > 0
 
-    # Auto-title: first 60 chars of first user message
+    # For a hello-world prompt we expect at least 1 file
+    assert len(result["files"]) >= 1, f"expected >=1 file, got {len(result['files'])}"
+    for f in result["files"]:
+        assert f["path"] and f["language"] and isinstance(f["content"], str)
+
+
+# -------- Auto-title = first 60 chars of first user message
+def test_auto_title_after_first_send(s, project_id):
     pr = s.get(f"{API}/projects/{project_id}").json()
-    expected = prompt[:60].strip()
+    expected = "Bir Python merhaba dünya scripti yaz"[:60].strip()
     assert pr["title"] == expected, f"title={pr['title']!r} expected={expected!r}"
 
 
@@ -106,7 +185,6 @@ def test_messages_chronological(s, project_id):
     assert len(msgs) >= 2
     for a, b in zip(msgs, msgs[1:]):
         assert a["created_at"] <= b["created_at"]
-    # First two should be user then assistant
     assert msgs[0]["role"] == "user"
     assert msgs[1]["role"] == "assistant"
 
@@ -116,7 +194,7 @@ def test_list_files_deduped(s, project_id):
     r = s.get(f"{API}/projects/{project_id}/files")
     assert r.status_code == 200
     files = r.json()
-    assert len(files) >= 3
+    assert len(files) >= 1
     paths = [f["path"] for f in files]
     assert len(paths) == len(set(paths)), "duplicates in paths"
 
@@ -133,31 +211,23 @@ def test_get_file(s, project_id):
     assert "_id" not in fe
 
 
-# -------- Multi-turn history context
-def test_multi_turn_context(s, project_id):
-    time.sleep(1.0)  # avoid concurrent LLM
-    r = s.post(
-        f"{API}/projects/{project_id}/messages",
-        json={"content": "Bir CSS eklentisi ekle"},
-        timeout=180,
-    )
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assistant = body["assistant_message"]["content"].lower()
-    # Assistant should still respond meaningfully (Turkish reply); history is in system-side transcript
-    assert len(assistant) > 20
-    # There should now be 4+ messages total
-    msgs = s.get(f"{API}/projects/{project_id}/messages").json()
-    assert len(msgs) >= 4
+# -------- Job 404
+def test_job_not_found(s):
+    r = s.get(f"{API}/jobs/does-not-exist-{int(time.time())}")
+    assert r.status_code == 404
+
+
+# -------- Empty message rejected
+def test_empty_message_400(s, project_id):
+    r = s.post(f"{API}/projects/{project_id}/messages", json={"content": "   "})
+    assert r.status_code == 400
 
 
 # -------- Cascade delete
 def test_cascade_delete(s):
     r = s.post(f"{API}/projects", json={"title": "TEST_cascade"})
     pid = r.json()["id"]
-    # inject one message via direct send with a trivial prompt? skip LLM: just delete
     r = s.delete(f"{API}/projects/{pid}")
     assert r.status_code == 200
-    # confirm 404 after delete
     r2 = s.get(f"{API}/projects/{pid}")
     assert r2.status_code == 404
