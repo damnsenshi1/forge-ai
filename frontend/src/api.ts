@@ -53,6 +53,21 @@ export interface SendMessageResult {
   files: FileEntry[];
 }
 
+export interface JobStartResponse {
+  job_id: string;
+  user_message: Message;
+}
+
+export interface JobStatus {
+  id: string;
+  project_id: string;
+  status: 'pending' | 'done' | 'error';
+  result: SendMessageResult | null;
+  error: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
 export const api = {
   listProjects: () => req<Project[]>('/projects'),
   getProject: (id: string) => req<Project>(`/projects/${id}`),
@@ -67,10 +82,11 @@ export const api = {
   listMessages: (projectId: string) =>
     req<Message[]>(`/projects/${projectId}/messages`),
   sendMessage: (projectId: string, content: string) =>
-    req<SendMessageResult>(`/projects/${projectId}/messages`, {
+    req<JobStartResponse>(`/projects/${projectId}/messages`, {
       method: 'POST',
       body: JSON.stringify({ content }),
     }),
+  getJob: (jobId: string) => req<JobStatus>(`/jobs/${jobId}`),
 
   listFiles: (projectId: string) =>
     req<FileEntry[]>(`/projects/${projectId}/files`),

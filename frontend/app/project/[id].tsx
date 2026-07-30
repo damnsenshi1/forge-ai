@@ -49,6 +49,7 @@ export default function ChatScreen() {
   useLocale();
 
   const [messages, setMessages] = useState<Message[]>([]);
+  const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<Record<string, FileEntry>>({});
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
@@ -60,10 +61,12 @@ export default function ChatScreen() {
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      const [msgs, fs] = await Promise.all([
+      const [p, msgs, fs] = await Promise.all([
+        api.getProject(id),
         api.listMessages(id),
         api.listFiles(id),
       ]);
+      setProject(p);
       setMessages(msgs);
       const map: Record<string, FileEntry> = {};
       for (const f of fs) map[f.id] = f;
@@ -152,7 +155,7 @@ export default function ChatScreen() {
         <View style={{ flex: 1, marginHorizontal: theme.space.md }}>
           <Text style={styles.eyebrow}>{t("brand.eyebrow")}</Text>
           <Text style={styles.title} numberOfLines={1} testID="chat-title">
-            {messages[0]?.content?.slice(0, 40) ?? t("chats.new")}
+            {project?.title ?? messages[0]?.content?.slice(0, 40) ?? t("chats.new")}
           </Text>
         </View>
         <Pressable onPress={deleteProject} hitSlop={16} testID="chat-delete">

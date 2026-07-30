@@ -1,36 +1,74 @@
-# Cofounder OS — Product Requirements Document
+# Forge — Conversation-first AI Software Engineer (Mobile)
 
 ## Vision
-A mobile "Autonomous Technical Co-Founder" — an always-on AI CTO in the founder's pocket that turns raw startup ideas into venture-grade artifacts (phased execution plans, PMF scores, moat matrices, pre-mortems, growth loops) using the Version 11 Constitution as its reasoning framework.
+A mobile-first AI software engineer that builds software through conversation. Users describe what they want in plain language ("Build a CRM", "Create a REST API", "Fix this bug", "Add authentication") — the AI understands, plans, and immediately generates a complete file tree. Every conversation is a project that can keep evolving.
 
 ## Target User
-Solo founders, indie hackers, technical co-founders, and startup executives who need Stripe/Linear/Apple-craftsmanship in strategic artifacts without hiring an operator.
+Founders, solo developers, hobbyists, and anyone who wants to build software without deep technical setup. Similar to Cursor / Bolt / Lovable / Replit AI, but as a pocket-native mobile experience.
 
 ## Phase 1 (Shipped)
-- **Ventures Dashboard**: create, list, delete projects with stage tracking
-- **Project Workspace**: 5 AI-generated artifact tabs — Plan, PMF, Moats, Pre-mortem, Growth
-- **Decision Journal**: Type 1 (irreversible) vs Type 2 (reversible) with AI co-founder critique
-- **Insights**: aggregate PMF score, decision velocity, KPI grid
-- **Settings**: constitution reference and phased roadmap
+- **2-tab minimal UI** (Sohbetler + Ayarlar), dark obsidian + ember accent.
+- **Project = conversation**. Auto-titled from the first user message (60 chars).
+- **AI code generation** via Claude Sonnet 4.5 with strict `===FILE: path===` block protocol.
+- **Async job pattern**: POST returns instantly with `job_id`, frontend polls every 2s → no Cloudflare 60s ingress cap.
+- **File viewer**: monospace code with numbered gutters, Copy-to-clipboard, language chip.
+- **Suggestion chips** on empty state: CRM, REST API, portfolio, Flutter, e-commerce, auth.
+- **Turkish default UI** with reactive TR/EN pill switcher in Settings.
+- Full multi-turn context — AI sees the whole conversation history each turn.
 
-## Tech Stack
-- Frontend: Expo SDK 54 + expo-router (file-based), react-native-reanimated, expo-blur, expo-haptics, @expo/vector-icons
-- Backend: FastAPI, MongoDB (motor), emergentintegrations
-- AI: Claude Sonnet 4.5 (`claude-sonnet-4-5-20250929`) via Emergent Universal Key
+## Stack
+- **Frontend**: Expo SDK 54, expo-router, expo-blur, expo-haptics, expo-clipboard, `react-native-safe-area-context`
+- **Backend**: FastAPI, Motor (MongoDB), `emergentintegrations` calling `claude-sonnet-4-5-20250929` via Emergent Universal Key (server-side)
+- **In-memory job store** (MVP; will migrate to Mongo-persisted or Redis for pod-restart safety in Phase 2)
+
+## Data model
+- `Project(id, title, created_at, updated_at, message_count, file_count)`
+- `Message(id, project_id, role: user|assistant, content, file_ids[], created_at)`
+- `FileEntry(id, project_id, message_id, path, language, content, created_at)` — latest-by-path wins
+
+## API surface (`/api`-prefixed)
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET  | `/` | health / model name |
+| POST/GET/DELETE | `/projects[/{id}]` | project CRUD |
+| GET  | `/projects/{id}/messages` | conversation transcript |
+| POST | `/projects/{id}/messages` | start LLM job → `{job_id, user_message}` |
+| GET  | `/jobs/{id}` | poll job → `{status, result?, error?}` |
+| GET  | `/projects/{id}/files` | deduped file tree (latest per path) |
+| GET  | `/files/{id}` | single file with full content |
+
+## AI Protocol (strict)
+```
+<short Turkish intro>
+
+===FILE: path/to/file.ext===
+```language
+<full file contents>
+```
+
+<short "next steps" text>
+```
+Backend parser extracts every file block into DB rows. Prose (non-file) becomes the assistant chat bubble; orphan ``` fences are stripped.
 
 ## Design System
-- Palette: obsidian `#0A0A0A` + ember `#E54D2E`, no blues/purples
-- Typography: system stack (Geist-inspired)
-- Bottom tab nav with 4 tabs, glassmorphic blur on iOS
-- Sticky headers, chip-row filters, sub-50ms optimistic press feedback, haptics on every meaningful action
+- Palette: obsidian `#0A0A0A` + ember `#E54D2E`; no purple/violet.
+- Typography: system stack (Geist-inspired); Turkish-safe `.toLocaleUpperCase('tr-TR')` for eyebrows.
+- 4pt/8pt spacing grid; sub-50ms optimistic bubble drops; haptic feedback on every meaningful action.
+- KeyboardAvoidingView on the chat screen; input bar hugs the bottom safe-area.
 
-## API Surface (all `/api`-prefixed)
-- `GET/POST /projects`, `GET/DELETE /projects/{id}`
-- `GET/POST /projects/{id}/artifacts` and `/projects/{id}/artifacts/{kind}` (`plan|pmf|moat|premortem|growth`)
-- `GET/POST /decisions`, `DELETE /decisions/{id}`
-- `GET /insights`
+## Phase 2 (next)
+- Streaming SSE (partial output as it generates) to remove polling latency.
+- Directory tree view for projects with many files.
+- Per-file version history (already stored — just needs UI).
+- Export project as a `.zip`.
+- Model selector (Sonnet 4.5 / Haiku 4.5 / GPT-5.2) — plug-and-play in the LLM layer.
 
-## Next Phases
-- P2: Streaming SSE, competitive dissection, monetization architect
-- P3: Emergent Google Auth, cloud sync, shareable read-only public artifacts (embedded virality)
-- P4: A/B flags, telemetry, model cascading, SOC2-grade audit trails
+## Phase 3
+- Code execution sandbox (Python + Node containers).
+- Deploy button (Vercel / Fly / Emergent publish).
+- Emergent Google Auth + cloud sync (currently DB is unauthenticated).
+
+## Phase 4
+- Multi-agent collaboration (planner + coder + tester).
+- Voice + image inputs.
+- Plugin system for custom tools.

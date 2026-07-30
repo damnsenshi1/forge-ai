@@ -11,6 +11,7 @@ API (all under /api):
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -144,6 +145,9 @@ def extract_files(raw: str) -> tuple[str, list[dict]]:
     prose = FILE_BLOCK_RE.sub("", raw).strip()
     # Clean any dangling "===FILE:" artifacts if the AI produced malformed blocks
     prose = re.sub(r"===FILE:.*", "", prose).strip()
+    # Strip orphan ``` fence markers that remain in the prose text
+    prose = re.sub(r"^```[a-zA-Z0-9+_.-]*\s*$", "", prose, flags=re.MULTILINE)
+    prose = re.sub(r"\n{3,}", "\n\n", prose).strip()
     return prose, files
 
 
@@ -170,7 +174,6 @@ async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) 
         system_message=SYSTEM_PROMPT,
     ).with_model(MODEL_PROVIDER, MODEL_NAME)
 
-    import asyncio
     last_err: Optional[Exception] = None
     for attempt in range(3):
         try:
@@ -185,6 +188,77 @@ async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) 
     if last_err:
         raise last_err
     raise RuntimeError("unreachable")
+
+
+# ---------------------------------------------------------------- Async job store
+# In-memory: fine for single-worker uvicorn. A pod restart drops in-flight jobs
+# (they'd have failed anyway once the LLM socket closed).
+_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+async def _run_generation_job(
+    job_id: str,
+    project_id: str,
+    user_msg: Message,
+    transcript: list[dict],
+) -> None:
+    try:
+        raw = await _generate(f"forge:{project_id}", transcript, user_msg.content)
+        prose, parsed_files = extract_files(raw)
+        if not prose and not parsed_files:
+            prose = raw
+
+        assistant_msg = Message(
+            project_id=project_id,
+            role="assistant",
+            content=prose or "(boş yanıt)",
+            file_ids=[],
+        )
+        await db.messages.insert_one(assistant_msg.dict())
+
+        saved_files: List[FileEntry] = []
+        for f in parsed_files:
+            fe = FileEntry(
+                project_id=project_id,
+                message_id=assistant_msg.id,
+                path=f["path"],
+                language=f["language"],
+                content=f["content"],
+            )
+            await db.files.insert_one(fe.dict())
+            saved_files.append(fe)
+
+        if saved_files:
+            assistant_msg.file_ids = [f.id for f in saved_files]
+            await db.messages.update_one(
+                {"id": assistant_msg.id},
+                {"$set": {"file_ids": assistant_msg.file_ids}},
+            )
+
+        await db.projects.update_one(
+            {"id": project_id},
+            {
+                "$set": {"updated_at": _now()},
+                "$inc": {"message_count": 1, "file_count": len(saved_files)},
+            },
+        )
+
+        _JOBS[job_id].update({
+            "status": "done",
+            "result": SendMessageResult(
+                user_message=user_msg,
+                assistant_message=assistant_msg,
+                files=saved_files,
+            ).dict(),
+            "completed_at": _now(),
+        })
+    except Exception as e:  # noqa: BLE001
+        logging.exception("generation job failed")
+        _JOBS[job_id].update({
+            "status": "error",
+            "error": str(e),
+            "completed_at": _now(),
+        })
 
 
 # ---------------------------------------------------------------- Routes
@@ -231,19 +305,23 @@ async def list_messages(project_id: str):
     return [Message(**d) for d in docs]
 
 
-@api.post("/projects/{project_id}/messages", response_model=SendMessageResult)
+@api.post("/projects/{project_id}/messages")
 async def send_message(project_id: str, body: MessageCreate):
+    """
+    Kick off an async LLM generation. Returns immediately with a job_id so the
+    Cloudflare ingress (which caps at ~60s) is never held open on long outputs.
+    Client polls GET /api/jobs/{job_id}.
+    """
     project = await db.projects.find_one({"id": project_id}, {"_id": 0})
     if not project:
         raise HTTPException(404, "Project not found")
     if not body.content.strip():
         raise HTTPException(400, "Empty message")
 
-    # Save user turn
+    # Save user turn (counts as 1 message immediately)
     user_msg = Message(project_id=project_id, role="user", content=body.content.strip())
     await db.messages.insert_one(user_msg.dict())
 
-    # Auto-title from first user message
     if project.get("message_count", 0) == 0:
         auto_title = user_msg.content[:60].replace("\n", " ").strip()
         if auto_title:
@@ -252,68 +330,42 @@ async def send_message(project_id: str, body: MessageCreate):
                 {"$set": {"title": auto_title}},
             )
 
-    # Load full history and build transcript (exclude the just-inserted turn)
-    history_docs = await db.messages.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    await db.projects.update_one(
+        {"id": project_id},
+        {"$set": {"updated_at": _now()}, "$inc": {"message_count": 1}},
+    )
+
+    # Build transcript (excluding the just-inserted turn — we pass it separately)
+    history_docs = await db.messages.find(
+        {"project_id": project_id}, {"_id": 0}
+    ).sort("created_at", 1).to_list(2000)
     transcript = [
         {"role": m["role"], "content": m["content"]}
         for m in history_docs
         if m["id"] != user_msg.id
     ]
 
-    # Call LLM
-    try:
-        raw = await _generate(f"forge:{project_id}", transcript, user_msg.content)
-    except Exception as e:
-        logging.exception("LLM generation failed")
-        raise HTTPException(500, f"LLM error: {e}")
+    job_id = str(uuid.uuid4())
+    _JOBS[job_id] = {
+        "id": job_id,
+        "project_id": project_id,
+        "status": "pending",
+        "created_at": _now(),
+        "result": None,
+        "error": None,
+        "completed_at": None,
+    }
+    asyncio.create_task(_run_generation_job(job_id, project_id, user_msg, transcript))
 
-    prose, parsed_files = extract_files(raw)
-    if not prose and not parsed_files:
-        prose = raw  # fall back to full raw output
+    return {"job_id": job_id, "user_message": user_msg.dict()}
 
-    # Persist assistant message
-    assistant_msg = Message(
-        project_id=project_id,
-        role="assistant",
-        content=prose or "(boş yanıt)",
-        file_ids=[],
-    )
-    await db.messages.insert_one(assistant_msg.dict())
 
-    # Persist files
-    saved_files: List[FileEntry] = []
-    for f in parsed_files:
-        fe = FileEntry(
-            project_id=project_id,
-            message_id=assistant_msg.id,
-            path=f["path"],
-            language=f["language"],
-            content=f["content"],
-        )
-        await db.files.insert_one(fe.dict())
-        saved_files.append(fe)
-
-    if saved_files:
-        assistant_msg.file_ids = [f.id for f in saved_files]
-        await db.messages.update_one(
-            {"id": assistant_msg.id},
-            {"$set": {"file_ids": assistant_msg.file_ids}},
-        )
-
-    # Update project counters
-    await db.projects.update_one(
-        {"id": project_id},
-        {
-            "$set": {"updated_at": _now()},
-            "$inc": {"message_count": 2, "file_count": len(saved_files)},
-        },
-    )
-
-    return SendMessageResult(
-        user_message=user_msg,
-        assistant_message=assistant_msg,
-        files=saved_files,
-    )
+@api.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    job = _JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
 
 
 # ---- Files
