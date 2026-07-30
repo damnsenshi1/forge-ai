@@ -1,0 +1,37 @@
+{
+  "summary": "First testing round for Cofounder OS. Backend: 17/17 pytest tests pass sequentially (health, projects CRUD, all 5 artifact kinds via Claude Sonnet 4.5, decisions with AI critique, insights aggregation, cascade delete). Frontend smoke test on mobile viewport (390x844) confirmed: 4-tab bottom nav renders and is tappable, New Venture FAB opens bottom-sheet modal with name/idea/stage inputs, submit creates a project via POST /api/projects and navigates to /project/{id}, project workspace renders idea card + chip tabs (Plan/PMF/Moats/Pre-mortem/Growth), tapping Generate on Plan triggers the endpoint and shows a 'Reasoning…' loading state. No red screens. No _id leaks in any list response.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/projects/{id}/artifacts/{kind} and /api/decisions", "issue": "Under parallel load the shared EMERGENT_LLM_KEY returns 429 'concurrent_request_limit'. Growth artifact bubbles the 500 to the client and decision critique silently falls back to ai_critique=null. Consider (a) serializing LLM calls with a semaphore, (b) retrying with backoff on 429, or (c) surfacing a 429 to the client instead of 500. Not a functional bug for a single user."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Project workspace", "issues": ["Chip tab row (Plan/PMF/Moats/Pre-mortem/Growth) is horizontally overflowing on 390px width — 'Growth' is not visible without horizontal scroll. Verify ScrollView horizontal is enabled or shrink chip padding."]}
+    ],
+    "react_native_issues": [
+      {"component": "unknown (console warning)", "issue": "'props.pointerEvents is deprecated. Use style.pointerEvents' — non-blocking deprecation from a child component."}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_cofounder_api.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "Confirm horizontal scroll on the project workspace chip-tab row so users on 390px devices can reach the Growth tab.",
+    "Optional resilience: catch 429 in server.py _generate_json / decision critique path and retry once with a short backoff, or return a 429 with a friendly message instead of 500.",
+    "Silence or migrate the deprecated pointerEvents prop warning."
+  ],
+  "critical_code_review_comments": [
+    "server.py cleanly excludes _id from all reads (verified) and uses uuid string ids — good.",
+    "generate_artifact deletes older artifacts for the same (project, kind) so list_artifacts always returns the latest — matches UX intent but means historical scores are lost; acceptable per spec.",
+    "log_decision swallows LLM exceptions to keep the write path resilient but does not surface the failure to the client (ai_critique becomes null). Consider returning a status field so the UI can show 'critique unavailable'."
+  ],
+  "updated_files": ["/app/backend/tests/test_cofounder_api.py"],
+  "success_rate": {"backend": "100% (17/17 sequential); 12/17 under xdist due to LLM 429", "frontend": "Smoke-verified core journey: tabs + create venture + navigate to workspace + trigger plan generation"},
+  "seed_data_creation": "None. All test data was prefixed TEST_ and cleaned up (cascade delete verified).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run pytest with `-o addopts=` to disable xdist auto-parallel; the shared LLM key returns 429 concurrent_request_limit if two chats fire simultaneously. Frontend test IDs used and confirmed present: tab-ventures, tab-journal, tab-insights, tab-settings, new-venture-fab, new-venture-submit, workspace-tab-plan, generate-plan. Journal/Insights/Settings tabs were only smoke-verified as visible; the next agent should exercise log-decision-button + decision-submit + journal-filter-type1, and verify kpi-ventures/kpi-decisions numeric values after seeding.",
+  "rca_of_issue": "Backend failures observed under parallel pytest-xdist run were caused by the shared EMERGENT_LLM_KEY's provider-side concurrency limit (HTTP 429 'concurrent_request_limit') — not a defect in server.py. Confirmed by re-running the same suite sequentially (`-o addopts=`), producing 17/17 PASS in 161s. Mitigation: run LLM-dependent tests serially, or add a semaphore + retry in _generate_json."
+}
