@@ -17,8 +17,9 @@ export default function SettingsScreen() {
         <Text style={styles.title}>{t("settings.title")}</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: theme.space.lg, paddingBottom: 140 }}>
-        <Section title={t("settings.section.core")}>
-          <Row icon="hardware-chip-outline" label={t("settings.row.aiModel")} value={t("settings.aiModelValue")} />
+        <Section title={t("settings.section.model")}>
+          <Row icon="hardware-chip-outline" label={t("settings.row.model")} value={t("settings.aiModelValue")} />
+          <Row icon="business-outline" label={t("settings.row.provider")} value={t("settings.providerValue")} />
           <Row icon="server-outline" label={t("settings.row.runtime")} value={t("settings.runtimeValue")} />
           <Row icon="pulse-outline" label={t("settings.row.version")} value={t("settings.versionValue")} />
         </Section>
@@ -42,12 +43,7 @@ export default function SettingsScreen() {
                     }}
                     style={[styles.langPill, active && styles.langPillActive]}
                   >
-                    <Text
-                      style={[
-                        styles.langPillText,
-                        active && styles.langPillTextActive,
-                      ]}
-                    >
+                    <Text style={[styles.langPillText, active && styles.langPillTextActive]}>
                       {l === "tr" ? "TR" : "EN"}
                     </Text>
                   </Pressable>
@@ -61,8 +57,8 @@ export default function SettingsScreen() {
           </View>
         </Section>
 
-        <Section title={t("settings.section.constitution")}>
-          <Text style={styles.body}>{t("settings.constitution")}</Text>
+        <Section title={t("settings.section.about")}>
+          <Text style={styles.body}>{t("settings.about.body")}</Text>
         </Section>
 
         <Section title={t("settings.section.roadmap")}>
@@ -186,10 +182,7 @@ const styles = StyleSheet.create({
     borderColor: theme.color.brand,
   },
   langPillText: {
-    color: theme.color.textDim,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 1,
+    color: theme.color.textDim, fontSize: 11, fontWeight: "700", letterSpacing: 1,
   },
   langPillTextActive: { color: theme.color.brandGlow },
   hintRow: {

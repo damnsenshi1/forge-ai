@@ -8,9 +8,7 @@ import { theme } from "@/src/theme";
 import { t, useLocale } from "@/src/i18n";
 
 export default function TabsLayout() {
-  // Subscribe layout to locale changes so labels re-render on switch.
   useLocale();
-
   return (
     <Tabs
       screenOptions={{
@@ -18,11 +16,7 @@ export default function TabsLayout() {
         tabBarActiveTintColor: theme.color.brand,
         tabBarInactiveTintColor: theme.color.textFaint,
         tabBarShowLabel: true,
-        tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: "600",
-          marginTop: 2,
-        },
+        tabBarLabelStyle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
         tabBarStyle: {
           position: "absolute",
           borderTopColor: theme.color.border,
@@ -36,11 +30,7 @@ export default function TabsLayout() {
         },
         tabBarBackground: () =>
           Platform.OS === "ios" ? (
-            <BlurView
-              tint="dark"
-              intensity={80}
-              style={StyleSheet.absoluteFill}
-            />
+            <BlurView tint="dark" intensity={80} style={StyleSheet.absoluteFill} />
           ) : (
             <View
               style={[
@@ -51,39 +41,17 @@ export default function TabsLayout() {
           ),
       }}
       screenListeners={{
-        tabPress: () => {
-          Haptics.selectionAsync().catch(() => {});
-        },
+        tabPress: () => { Haptics.selectionAsync().catch(() => {}); },
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
-          title: t("nav.ventures"),
+          title: t("nav.chats"),
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="rocket-outline" size={size} color={color} />
+            <Ionicons name="chatbubbles-outline" size={size} color={color} />
           ),
-          tabBarButtonTestID: "tab-ventures",
-        }}
-      />
-      <Tabs.Screen
-        name="journal"
-        options={{
-          title: t("nav.journal"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="book-outline" size={size} color={color} />
-          ),
-          tabBarButtonTestID: "tab-journal",
-        }}
-      />
-      <Tabs.Screen
-        name="insights"
-        options={{
-          title: t("nav.insights"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="pulse-outline" size={size} color={color} />
-          ),
-          tabBarButtonTestID: "tab-insights",
+          tabBarButtonTestID: "tab-chats",
         }}
       />
       <Tabs.Screen

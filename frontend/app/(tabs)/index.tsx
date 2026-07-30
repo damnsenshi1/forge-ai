@@ -6,10 +6,6 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
-  Modal,
-  TextInput,
-  KeyboardAvoidingView,
-  Platform,
   ActivityIndicator,
   ScrollView,
 } from "react-native";
@@ -20,27 +16,32 @@ import { BlurView } from "expo-blur";
 import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
-import { api, type Project, type Stage } from "@/src/api";
-import { t, useLocale, relativeTime, upper } from "@/src/i18n";
+import { api, type Project } from "@/src/api";
+import { t, useLocale, relativeTime } from "@/src/i18n";
 
-const STAGES: Stage[] = ["ideation", "prototype", "beta", "launched"];
-const stageLabel = (s: Stage) => t(`stages.${s}`);
+const SUGGESTIONS: { key: string; icon: any }[] = [
+  { key: "crm", icon: "people-outline" },
+  { key: "api", icon: "cloud-outline" },
+  { key: "portfolio", icon: "person-circle-outline" },
+  { key: "flutter", icon: "phone-portrait-outline" },
+  { key: "ecommerce", icon: "cart-outline" },
+  { key: "auth", icon: "lock-closed-outline" },
+];
 
-export default function VenturesScreen() {
+export default function ChatsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   useLocale();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [showCreate, setShowCreate] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const list = await api.listProjects();
-      setProjects(list);
+      setProjects(await api.listProjects());
     } catch (e) {
-      console.warn("load projects failed", e);
+      console.warn(e);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -49,9 +50,18 @@ export default function VenturesScreen() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const onRefresh = () => {
-    setRefreshing(true);
-    load();
+  const startProject = async (seed?: string) => {
+    if (creating) return;
+    setCreating(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    try {
+      const p = await api.createProject(seed);
+      router.push({ pathname: `/project/${p.id}`, params: { seed: seed ?? "" } });
+    } catch (e) {
+      console.warn(e);
+    } finally {
+      setCreating(false);
+    }
   };
 
   return (
@@ -59,13 +69,11 @@ export default function VenturesScreen() {
       <View style={styles.header}>
         <View>
           <Text style={styles.eyebrow}>{t("brand.eyebrow")}</Text>
-          <Text style={styles.title}>{t("ventures.title")}</Text>
+          <Text style={styles.title}>{t("chats.title")}</Text>
         </View>
         <View style={styles.headerBadge}>
           <View style={styles.pulse} />
-          <Text style={styles.headerBadgeText}>
-            {t("ventures.activeCount", { count: projects.length })}
-          </Text>
+          <Text style={styles.headerBadgeText}>{t("brand.tagline")}</Text>
         </View>
       </View>
 
@@ -74,7 +82,7 @@ export default function VenturesScreen() {
           <ActivityIndicator color={theme.color.brand} />
         </View>
       ) : projects.length === 0 ? (
-        <EmptyState onCreate={() => setShowCreate(true)} />
+        <EmptyState onStart={startProject} creating={creating} />
       ) : (
         <FlatList
           data={projects}
@@ -88,7 +96,7 @@ export default function VenturesScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={onRefresh}
+              onRefresh={() => { setRefreshing(true); load(); }}
               tintColor={theme.color.brand}
             />
           }
@@ -105,18 +113,17 @@ export default function VenturesScreen() {
               ]}
             >
               <View style={styles.cardTopRow}>
-                <View style={styles.stageChip}>
-                  <Text style={styles.stageChipText}>{upper(stageLabel(item.stage))}</Text>
+                <View style={styles.iconWrap}>
+                  <Ionicons name="chatbubble-ellipses" size={16} color={theme.color.brand} />
                 </View>
-                <Ionicons name="chevron-forward" size={18} color={theme.color.textFaint} />
+                <Text style={styles.cardTime}>{relativeTime(item.updated_at)}</Text>
               </View>
-              <Text style={styles.cardTitle} numberOfLines={1}>{item.name}</Text>
-              <Text style={styles.cardIdea} numberOfLines={2}>{item.idea}</Text>
+              <Text style={styles.cardTitle} numberOfLines={2}>{item.title}</Text>
               <View style={styles.cardFooter}>
-                <Ionicons name="time-outline" size={12} color={theme.color.textFaint} />
                 <Text style={styles.cardFooterText}>
-                  {t("ventures.updated", { time: relativeTime(item.updated_at) })}
+                  {t("chats.stats", { msgs: item.message_count, files: item.file_count })}
                 </Text>
+                <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
               </View>
             </Pressable>
           )}
@@ -125,186 +132,81 @@ export default function VenturesScreen() {
 
       <View style={[styles.fabWrap, { bottom: 96, pointerEvents: "box-none" }]}>
         <Pressable
-          testID="new-venture-fab"
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-            setShowCreate(true);
-          }}
+          testID="new-chat-fab"
+          onPress={() => startProject()}
+          disabled={creating}
           style={({ pressed }) => [
             styles.fab,
-            pressed && { transform: [{ scale: 0.97 }] },
+            (pressed || creating) && { transform: [{ scale: 0.97 }], opacity: 0.9 },
           ]}
         >
           <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
           <View style={styles.fabInner}>
-            <Ionicons name="add" size={20} color={theme.color.text} />
-            <Text style={styles.fabText}>{t("ventures.new")}</Text>
+            {creating ? (
+              <ActivityIndicator color={theme.color.text} size="small" />
+            ) : (
+              <Ionicons name="add" size={20} color={theme.color.text} />
+            )}
+            <Text style={styles.fabText}>{t("chats.new")}</Text>
           </View>
         </Pressable>
       </View>
-
-      <CreateProjectModal
-        visible={showCreate}
-        onClose={() => setShowCreate(false)}
-        onCreated={(p) => {
-          setShowCreate(false);
-          setProjects((prev) => [p, ...prev]);
-          router.push(`/project/${p.id}`);
-        }}
-      />
     </View>
   );
 }
 
-function EmptyState({ onCreate }: { onCreate: () => void }) {
+function EmptyState({
+  onStart, creating,
+}: { onStart: (seed?: string) => void; creating: boolean }) {
   return (
-    <View style={styles.empty}>
+    <ScrollView
+      contentContainerStyle={{
+        padding: theme.space.xl,
+        paddingBottom: 140,
+        alignItems: "center",
+      }}
+    >
       <View style={styles.emptyGlyph}>
-        <Ionicons name="rocket-outline" size={40} color={theme.color.brand} />
+        <Ionicons name="sparkles" size={40} color={theme.color.brand} />
       </View>
-      <Text style={styles.emptyTitle}>{t("ventures.emptyTitle")}</Text>
-      <Text style={styles.emptyBody}>{t("ventures.emptyBody")}</Text>
+      <Text style={styles.emptyTitle}>{t("chats.emptyTitle")}</Text>
+      <Text style={styles.emptyBody}>{t("chats.emptyBody")}</Text>
+
       <Pressable
-        testID="empty-create-button"
-        onPress={onCreate}
+        testID="empty-start-button"
+        disabled={creating}
+        onPress={() => onStart()}
         style={({ pressed }) => [
           styles.primaryBtn,
-          pressed && { opacity: 0.85 },
+          (creating || pressed) && { opacity: 0.85 },
         ]}
       >
-        <Text style={styles.primaryBtnText}>{t("ventures.startVenture")}</Text>
+        {creating ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.primaryBtnText}>{t("chats.new")}</Text>
+        )}
       </Pressable>
-    </View>
-  );
-}
 
-function CreateProjectModal({
-  visible,
-  onClose,
-  onCreated,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  onCreated: (p: Project) => void;
-}) {
-  const [name, setName] = useState("");
-  const [idea, setIdea] = useState("");
-  const [stage, setStage] = useState<Stage>("ideation");
-  const [submitting, setSubmitting] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  const submit = async () => {
-    if (!name.trim() || !idea.trim()) {
-      setErr(t("errors.bothRequired"));
-      return;
-    }
-    setSubmitting(true);
-    setErr(null);
-    try {
-      const p = await api.createProject({ name: name.trim(), idea: idea.trim(), stage });
-      setName("");
-      setIdea("");
-      setStage("ideation");
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      onCreated(p);
-    } catch (e: any) {
-      setErr(e?.message ?? t("errors.createFailed"));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={styles.modalRoot}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={onClose} />
-        <View style={styles.sheet}>
-          <View style={styles.sheetHandle} />
-          <Text style={styles.sheetTitle}>{t("ventures.new")}</Text>
-          <Text style={styles.sheetSubtitle}>{t("ventures.newSubtitle")}</Text>
-
-          <Text style={styles.label}>{t("common.name")}</Text>
-          <TextInput
-            testID="new-venture-name-input"
-            value={name}
-            onChangeText={setName}
-            placeholder={t("ventures.namePlaceholder")}
-            placeholderTextColor={theme.color.textFaint}
-            style={styles.input}
-            maxLength={80}
-          />
-
-          <Text style={styles.label}>{t("common.idea")}</Text>
-          <TextInput
-            testID="new-venture-idea-input"
-            value={idea}
-            onChangeText={setIdea}
-            placeholder={t("ventures.ideaPlaceholder")}
-            placeholderTextColor={theme.color.textFaint}
-            style={[styles.input, styles.inputMultiline]}
-            multiline
-            maxLength={500}
-          />
-
-          <Text style={styles.label}>{t("common.stage")}</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ gap: theme.space.sm, paddingVertical: 2 }}
+      <Text style={styles.suggestTitle}>{t("chats.suggestionsTitle")}</Text>
+      <View style={styles.suggestGrid}>
+        {SUGGESTIONS.map((s) => (
+          <Pressable
+            key={s.key}
+            testID={`suggest-${s.key}`}
+            disabled={creating}
+            onPress={() => onStart(t(`suggest.${s.key}`))}
+            style={({ pressed }) => [
+              styles.suggestChip,
+              pressed && { opacity: 0.85, transform: [{ scale: 0.98 }] },
+            ]}
           >
-            {STAGES.map((s) => (
-              <Pressable
-                key={s}
-                testID={`stage-chip-${s}`}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  setStage(s);
-                }}
-                style={[styles.chip, stage === s && styles.chipActive]}
-              >
-                <Text style={[styles.chipText, stage === s && styles.chipTextActive]}>
-                  {stageLabel(s)}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-
-          {err && <Text style={styles.err} testID="new-venture-error">{err}</Text>}
-
-          <View style={styles.sheetActions}>
-            <Pressable
-              testID="new-venture-cancel"
-              onPress={onClose}
-              style={({ pressed }) => [
-                styles.secondaryBtn,
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <Text style={styles.secondaryBtnText}>{t("common.cancel")}</Text>
-            </Pressable>
-            <Pressable
-              testID="new-venture-submit"
-              onPress={submit}
-              disabled={submitting}
-              style={({ pressed }) => [
-                styles.primaryBtn,
-                { flex: 1 },
-                (submitting || pressed) && { opacity: 0.8 },
-              ]}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={styles.primaryBtnText}>{t("ventures.create")}</Text>
-              )}
-            </Pressable>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+            <Ionicons name={s.icon} size={16} color={theme.color.brand} />
+            <Text style={styles.suggestText}>{t(`suggest.${s.key}`)}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -322,23 +224,37 @@ const styles = StyleSheet.create({
     borderBottomColor: theme.color.divider,
   },
   eyebrow: {
-    color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700",
+    color: theme.color.brand,
+    letterSpacing: 2,
+    fontSize: 10,
+    fontWeight: "700",
     marginBottom: 2,
   },
   title: {
-    color: theme.color.text, fontSize: theme.type.xxxl, fontWeight: "700",
+    color: theme.color.text,
+    fontSize: theme.type.xxxl,
+    fontWeight: "700",
     letterSpacing: -0.5,
   },
   headerBadge: {
-    flexDirection: "row", alignItems: "center", gap: 6,
-    paddingHorizontal: 10, paddingVertical: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: theme.radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.color.borderStrong,
     backgroundColor: theme.color.surface2,
+    maxWidth: 200,
   },
   pulse: { width: 6, height: 6, borderRadius: 3, backgroundColor: theme.color.success },
-  headerBadgeText: { color: theme.color.textDim, fontSize: 11, fontWeight: "600" },
+  headerBadgeText: {
+    color: theme.color.textDim,
+    fontSize: 10,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
 
   card: {
     backgroundColor: theme.color.surface2,
@@ -348,129 +264,114 @@ const styles = StyleSheet.create({
     borderColor: theme.color.border,
   },
   cardTopRow: {
-    flexDirection: "row", justifyContent: "space-between",
-    alignItems: "center", marginBottom: theme.space.md,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: theme.space.md,
   },
-  stageChip: {
-    paddingHorizontal: 10, paddingVertical: 4,
-    borderRadius: theme.radius.pill,
+  iconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: theme.radius.md,
     backgroundColor: theme.color.brandSoft,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  stageChipText: {
-    color: theme.color.brandGlow, fontSize: 10, fontWeight: "700",
-    letterSpacing: 0.5,
-  },
+  cardTime: { color: theme.color.textFaint, fontSize: 11 },
   cardTitle: {
-    color: theme.color.text, fontSize: theme.type.xl, fontWeight: "700", letterSpacing: -0.3,
-  },
-  cardIdea: {
-    color: theme.color.textDim, fontSize: theme.type.base, marginTop: 6, lineHeight: 20,
+    color: theme.color.text,
+    fontSize: theme.type.lg,
+    fontWeight: "700",
+    letterSpacing: -0.2,
+    marginBottom: theme.space.sm,
+    lineHeight: 22,
   },
   cardFooter: {
-    flexDirection: "row", alignItems: "center", gap: 4, marginTop: theme.space.md,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginTop: 6,
   },
-  cardFooterText: { color: theme.color.textFaint, fontSize: 11 },
+  cardFooterText: { color: theme.color.textDim, fontSize: 12 },
 
-  empty: {
-    flex: 1, alignItems: "center", justifyContent: "center",
-    paddingHorizontal: theme.space.xl,
-  },
   emptyGlyph: {
-    width: 76, height: 76, borderRadius: theme.radius.lg,
+    width: 76,
+    height: 76,
+    borderRadius: theme.radius.lg,
     backgroundColor: theme.color.brandSoft,
-    alignItems: "center", justifyContent: "center", marginBottom: theme.space.lg,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: theme.space.lg,
   },
   emptyTitle: {
-    color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700",
-    marginBottom: theme.space.sm, textAlign: "center",
+    color: theme.color.text,
+    fontSize: theme.type.xxl,
+    fontWeight: "700",
+    marginBottom: theme.space.sm,
+    textAlign: "center",
   },
   emptyBody: {
-    color: theme.color.textDim, fontSize: theme.type.base,
-    textAlign: "center", lineHeight: 20, marginBottom: theme.space.xl,
+    color: theme.color.textDim,
+    fontSize: theme.type.base,
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: theme.space.xl,
+    maxWidth: 320,
   },
+  primaryBtn: {
+    backgroundColor: theme.color.brand,
+    paddingVertical: 14,
+    paddingHorizontal: theme.space.xl,
+    borderRadius: theme.radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: 200,
+    marginBottom: theme.space.xxl,
+  },
+  primaryBtnText: { color: "#fff", fontWeight: "700", fontSize: theme.type.lg },
+
+  suggestTitle: {
+    color: theme.color.textDim,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1.5,
+    marginBottom: theme.space.md,
+    alignSelf: "flex-start",
+  },
+  suggestGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.space.sm,
+    justifyContent: "center",
+  },
+  suggestChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+    maxWidth: 320,
+  },
+  suggestText: { color: theme.color.text, fontSize: 13, fontWeight: "500" },
 
   fabWrap: { position: "absolute", left: 0, right: 0, alignItems: "center" },
   fab: {
-    borderRadius: theme.radius.pill, overflow: "hidden",
+    borderRadius: theme.radius.pill,
+    overflow: "hidden",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.color.borderStrong,
   },
   fabInner: {
-    flexDirection: "row", alignItems: "center", gap: 6,
-    paddingHorizontal: 18, paddingVertical: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
     backgroundColor: "rgba(20,20,20,0.6)",
   },
   fabText: { color: theme.color.text, fontWeight: "600", fontSize: theme.type.base },
-
-  modalRoot: { flex: 1, justifyContent: "flex-end" },
-  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
-  sheet: {
-    backgroundColor: theme.color.surface2,
-    borderTopLeftRadius: 28, borderTopRightRadius: 28,
-    padding: theme.space.xl,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.borderStrong,
-    gap: 6,
-  },
-  sheetHandle: {
-    width: 40, height: 4, borderRadius: 2,
-    backgroundColor: theme.color.surface4,
-    alignSelf: "center", marginBottom: theme.space.md,
-  },
-  sheetTitle: {
-    color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700", letterSpacing: -0.3,
-  },
-  sheetSubtitle: {
-    color: theme.color.textDim, fontSize: theme.type.base, lineHeight: 20,
-    marginBottom: theme.space.md,
-  },
-  label: {
-    color: theme.color.textDim, fontSize: 11, fontWeight: "700",
-    letterSpacing: 1, marginTop: theme.space.md, marginBottom: 6,
-    textTransform: "uppercase",
-  },
-  input: {
-    backgroundColor: theme.color.surface,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: theme.space.md,
-    color: theme.color.text,
-    fontSize: theme.type.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  inputMultiline: { minHeight: 90, textAlignVertical: "top" },
-  chip: {
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 8,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.color.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  chipActive: {
-    backgroundColor: theme.color.brandSoft,
-    borderColor: theme.color.brand,
-  },
-  chipText: { color: theme.color.textDim, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: theme.color.brandGlow },
-  err: { color: theme.color.error, fontSize: theme.type.base, marginTop: theme.space.md },
-  sheetActions: {
-    flexDirection: "row", gap: theme.space.md, marginTop: theme.space.xl,
-  },
-  primaryBtn: {
-    backgroundColor: theme.color.brand,
-    paddingVertical: 14, paddingHorizontal: theme.space.xl,
-    borderRadius: theme.radius.md,
-    alignItems: "center", justifyContent: "center",
-  },
-  primaryBtnText: { color: "#fff", fontWeight: "700", fontSize: theme.type.lg },
-  secondaryBtn: {
-    paddingVertical: 14, paddingHorizontal: theme.space.xl,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.color.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  secondaryBtnText: { color: theme.color.text, fontWeight: "600", fontSize: theme.type.lg },
 });

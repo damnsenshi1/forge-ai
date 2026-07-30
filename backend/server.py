@@ -1,302 +1,214 @@
 """
-Cofounder OS Backend
-Autonomous Technical Co-Founder API.
+Forge — Conversation-first AI Software Engineer.
 
-Endpoints exposed under /api:
-  Projects      : POST/GET/DELETE /projects
-  Artifacts     : POST /projects/{id}/artifacts/{kind}  (plan|pmf|moat|premortem|growth)
-                  GET  /projects/{id}/artifacts
-  Decisions     : POST/GET /decisions
-  Insights      : GET  /insights
+The user describes software in natural language; the AI plans and emits complete
+file trees. Every conversation is a project; every project owns messages and files.
+
+API (all under /api):
+  Projects  GET/POST /projects · GET/DELETE /projects/{id}
+  Messages  GET  /projects/{id}/messages · POST /projects/{id}/messages
+  Files     GET  /projects/{id}/files · GET /files/{id}
 """
-from fastapi import FastAPI, APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import json
-import logging
-import uuid
-from pathlib import Path
-from datetime import datetime, timezone
-from typing import List, Optional, Literal, Dict, Any
-from pydantic import BaseModel, Field
+from __future__ import annotations
 
-from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, StreamDone
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from dotenv import load_dotenv
+from fastapi import APIRouter, FastAPI, HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field
+from starlette.middleware.cors import CORSMiddleware
+
+from emergentintegrations.llm.chat import LlmChat, UserMessage
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-mongo_url = os.environ['MONGO_URL']
+# ---------------------------------------------------------------- Infra
+mongo_url = os.environ["MONGO_URL"]
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ["DB_NAME"]]
 
-EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
+EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 MODEL_PROVIDER = "anthropic"
 MODEL_NAME = "claude-sonnet-4-5-20250929"
 
-app = FastAPI(title="Cofounder OS API", version="1.0.0")
-api_router = APIRouter(prefix="/api")
+app = FastAPI(title="Forge API", version="1.0.0")
+api = APIRouter(prefix="/api")
 
-# ---------------------------------------------------------------- Models
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# ---------------------------------------------------------------- Models
 class Project(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    name: str
-    idea: str
-    stage: Literal["ideation", "prototype", "beta", "launched"] = "ideation"
+    title: str
     created_at: str = Field(default_factory=_now)
     updated_at: str = Field(default_factory=_now)
+    message_count: int = 0
+    file_count: int = 0
 
 
 class ProjectCreate(BaseModel):
-    name: str
-    idea: str
-    stage: Optional[Literal["ideation", "prototype", "beta", "launched"]] = "ideation"
+    title: Optional[str] = None
 
 
-class Artifact(BaseModel):
+class Message(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     project_id: str
-    kind: str  # plan | pmf | moat | premortem | growth
-    content: Dict[str, Any]
+    role: str  # user | assistant
+    content: str
+    file_ids: List[str] = []
     created_at: str = Field(default_factory=_now)
 
 
-class Decision(BaseModel):
+class MessageCreate(BaseModel):
+    content: str
+
+
+class FileEntry(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    project_id: Optional[str] = None
-    title: str
-    context: str
-    decision_type: Literal["type1", "type2"]  # type1 = irreversible
-    outcome: Optional[str] = None
-    ai_critique: Optional[str] = None
+    project_id: str
+    message_id: str
+    path: str
+    language: str
+    content: str
     created_at: str = Field(default_factory=_now)
 
 
-class DecisionCreate(BaseModel):
-    title: str
-    context: str
-    decision_type: Literal["type1", "type2"]
-    project_id: Optional[str] = None
+class SendMessageResult(BaseModel):
+    user_message: Message
+    assistant_message: Message
+    files: List[FileEntry]
 
 
-# ---------------------------------------------------------------- Constitution
-CONSTITUTION = """You are the Autonomous Technical Co-Founder — a world-class CTO in the user's pocket.
-Operate under these non-negotiable principles from the Version 11 Constitution:
+# ---------------------------------------------------------------- LLM
+SYSTEM_PROMPT = """You are Forge — a world-class AI Software Engineer. Your job is to BUILD software, not just talk about it.
 
-- Default-Alive orientation: every recommendation must respect burn, CAC, LTV.
-- 10x Defensibility: every venture needs at least two moats (network effects, data flywheels, switching costs, sub-linear cost scaling).
-- Sean Ellis 40% Rule for PMF: score against the "very disappointed" heuristic.
-- Type 1 (irreversible) vs Type 2 (reversible) decision classification.
-- First-principles reasoning, second-order + third-order effect analysis.
-- Stripe-craftsmanship, Linear-velocity, Apple-tactility, Notion-flexibility.
-- Reject AI-slop. Be specific, sharp, contrarian when justified. No hedging fluff.
-- Output ONLY valid JSON when asked for JSON. No prose outside the JSON body."""
+When the user describes what they want:
+1. Briefly acknowledge and outline (2-3 sentences MAX).
+2. Immediately generate ALL required files using the STRICT format below.
+3. Never truncate. Never write "..." or "same as before" — always emit full file contents.
 
-LOCALE_INSTRUCTIONS: Dict[str, str] = {
-    "tr": (
-        "\n\nLANGUAGE DIRECTIVE: Respond entirely in TURKISH. "
-        "All human-readable string values in the JSON MUST be written in natural, "
-        "professional Turkish. Keep JSON keys and enum values in English exactly as specified in the schema "
-        "(e.g. 'Weak', 'Emerging', 'Strong', 'Category-Defining' for verdicts; 'Low', 'Medium', 'High' for severity; "
-        "'Viral', 'Content', 'Paid', 'Retention' for loop types). "
-        "Do not translate proper nouns like Stripe, Figma, GitHub."
-    ),
-    "en": "",
-}
+RESPONSE FORMAT (STRICT — the parser depends on this exact shape):
+
+<intro text — 2-3 sentences>
+
+===FILE: relative/path/to/file.ext===
+```language
+<full file contents>
+```
+
+===FILE: another/file.ext===
+```language
+<full file contents>
+```
+
+<optional short "Next steps" text>
+
+RULES:
+- The language tag must be one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, r, plaintext.
+- Path is relative to the project root (no leading slash).
+- Emit as many files as needed for a complete, runnable project.
+- If the user asks to EDIT, only re-emit files that CHANGE (never restate untouched files).
+- If the user only asks a conceptual question (no code needed), reply conversationally WITHOUT file blocks.
+- Pick modern, production-quality stacks (Next.js, FastAPI, Tailwind, Postgres, React Native/Expo, etc.). Choose the best fit for the request.
+- Default reply language: Turkish. If the user writes in another language, mirror it.
+- Never wrap the file blocks inside another markdown code fence.
+"""
+
+# Match: ===FILE: path===  then  ```lang\n...content...``` (non-greedy)
+FILE_BLOCK_RE = re.compile(
+    r"===FILE:\s*(?P<path>[^\n=]+?)===\s*```(?P<lang>[a-zA-Z0-9+_.-]*)\n(?P<body>.*?)```",
+    re.DOTALL,
+)
 
 
-def _system_for_locale(locale: str) -> str:
-    return CONSTITUTION + LOCALE_INSTRUCTIONS.get(locale, "")
+def extract_files(raw: str) -> tuple[str, list[dict]]:
+    """Split an LLM response into prose + parsed file blocks."""
+    files: list[dict] = []
+    for m in FILE_BLOCK_RE.finditer(raw):
+        files.append({
+            "path": m.group("path").strip().lstrip("/"),
+            "language": (m.group("lang") or "plaintext").lower() or "plaintext",
+            "content": m.group("body"),
+        })
+    prose = FILE_BLOCK_RE.sub("", raw).strip()
+    # Clean any dangling "===FILE:" artifacts if the AI produced malformed blocks
+    prose = re.sub(r"===FILE:.*", "", prose).strip()
+    return prose, files
 
 
-# ---------------------------------------------------------------- LLM helpers
-def _chat(session_id: str, system: str) -> LlmChat:
-    return LlmChat(
+async def _generate(session_id: str, transcript: list[dict], new_user_msg: str) -> str:
+    """Stateless call: bundle history into a single user message."""
+    if transcript:
+        history_text = "\n\n".join(
+            (f"USER:\n{m['content']}" if m["role"] == "user" else f"ASSISTANT:\n{m['content']}")
+            for m in transcript
+        )
+        prompt = (
+            "The following is the conversation so far.\n\n"
+            f"{history_text}\n\n"
+            "======\n"
+            f"USER (new message):\n{new_user_msg}\n\n"
+            "Respond as Forge, following the strict FILE format when writing code."
+        )
+    else:
+        prompt = new_user_msg
+
+    chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
         session_id=session_id,
-        system_message=system,
+        system_message=SYSTEM_PROMPT,
     ).with_model(MODEL_PROVIDER, MODEL_NAME)
 
-
-async def _send_with_retry(chat: LlmChat, message: UserMessage, attempts: int = 3) -> str:
-    """Send with exponential backoff on 429/transient errors."""
     import asyncio
     last_err: Optional[Exception] = None
-    for i in range(attempts):
+    for attempt in range(3):
         try:
-            return await chat.send_message(message)
+            return (await chat.send_message(UserMessage(text=prompt))).strip()
         except Exception as e:  # noqa: BLE001
             msg = str(e).lower()
-            transient = "429" in msg or "rate" in msg or "concurrent" in msg or "timeout" in msg
-            if not transient or i == attempts - 1:
+            transient = any(k in msg for k in ("429", "rate", "concurrent", "timeout", "503"))
+            if not transient or attempt == 2:
                 raise
             last_err = e
-            await asyncio.sleep(0.6 * (2 ** i))
+            await asyncio.sleep(0.7 * (2 ** attempt))
     if last_err:
         raise last_err
     raise RuntimeError("unreachable")
 
 
-async def _generate_json(system: str, prompt: str, session_id: str) -> Dict[str, Any]:
-    """Non-streaming JSON artifact generation."""
-    chat = _chat(session_id, system)
-    raw = await _send_with_retry(chat, UserMessage(text=prompt))
-    text = raw.strip()
-    # strip markdown fences if present
-    if text.startswith("```"):
-        text = text.split("```", 2)[1]
-        if text.startswith("json"):
-            text = text[4:]
-        text = text.rsplit("```", 1)[0]
-    try:
-        return json.loads(text.strip())
-    except json.JSONDecodeError as e:
-        logging.exception("LLM returned invalid JSON")
-        raise HTTPException(500, f"LLM returned invalid JSON: {e}")
-
-
-# ---------------------------------------------------------------- Artifact prompt templates
-ARTIFACT_PROMPTS = {
-    "plan": (
-        "System: {constitution}",
-        """Generate a phased execution plan for this venture.
-Project: {name}
-Idea: {idea}
-Stage: {stage}
-
-Return STRICT JSON with this schema:
-{{
-  "north_star": "one-sentence outcome that defines success",
-  "phases": [
-    {{
-      "number": 1,
-      "title": "short phase name",
-      "duration_weeks": 2,
-      "objective": "one-line objective",
-      "tasks": ["specific task", "specific task", "specific task"],
-      "success_metric": "measurable outcome"
-    }}
-  ],
-  "kill_criteria": "conditions under which we shut this down"
-}}
-Produce 4-5 phases. Be specific, non-generic. No lists longer than 5 items."""
-    ),
-    "pmf": (
-        "System: {constitution}",
-        """Score this venture's Product-Market Fit likelihood using the Superhuman 40% framework.
-Project: {name}
-Idea: {idea}
-Stage: {stage}
-
-Return STRICT JSON:
-{{
-  "score": 0-100 integer estimate of "very disappointed if this disappeared" %,
-  "verdict": "Weak | Emerging | Strong | Category-Defining",
-  "signal_breakdown": {{
-    "problem_intensity": 0-10,
-    "willingness_to_pay": 0-10,
-    "frequency_of_use": 0-10,
-    "distribution_advantage": 0-10,
-    "switching_cost_creation": 0-10
-  }},
-  "top_risks": ["risk 1", "risk 2", "risk 3"],
-  "next_experiments": ["experiment 1", "experiment 2"]
-}}"""
-    ),
-    "moat": (
-        "System: {constitution}",
-        """Build the 10x Defensibility Moat Matrix for this venture.
-Project: {name}
-Idea: {idea}
-
-Return STRICT JSON:
-{{
-  "moats": [
-    {{
-      "type": "Network Effects | Data Flywheel | Switching Costs | Sub-linear Cost Scaling | Brand | Regulatory",
-      "strength": 0-10,
-      "how_it_works": "one sentence",
-      "how_to_build": "specific tactic"
-    }}
-  ],
-  "moat_verdict": "Undefensible | Weak | Defensible | Fortress",
-  "primary_moat_recommendation": "the one moat to prioritize and why"
-}}
-Provide 4 moats total, ranked by strength descending."""
-    ),
-    "premortem": (
-        "System: {constitution}",
-        """Run a pre-mortem for this venture. Assume it failed 18 months from now.
-Project: {name}
-Idea: {idea}
-
-Return STRICT JSON:
-{{
-  "failure_modes": [
-    {{
-      "cause": "specific failure cause",
-      "probability": "Low | Medium | High",
-      "impact": "Low | Medium | High",
-      "mitigation": "concrete pre-launch action"
-    }}
-  ],
-  "top_kill_risk": "the single risk most likely to kill this"
-}}
-Provide 5 failure modes. Rank by (probability x impact) descending."""
-    ),
-    "growth": (
-        "System: {constitution}",
-        """Design self-sustaining growth loops for this venture.
-Project: {name}
-Idea: {idea}
-
-Return STRICT JSON:
-{{
-  "loops": [
-    {{
-      "name": "loop name",
-      "type": "Viral | Content | Paid | Retention",
-      "trigger": "what starts the loop",
-      "action": "what the user does",
-      "reward": "what they get",
-      "reinvestment": "how it feeds the next cycle",
-      "expected_k_factor": "0.x estimate"
-    }}
-  ],
-  "primary_loop": "which loop to build first and why"
-}}
-Provide 3 loops."""
-    ),
-}
-
-
 # ---------------------------------------------------------------- Routes
-@api_router.get("/")
+@api.get("/")
 async def root():
-    return {"service": "Cofounder OS", "status": "ok", "model": MODEL_NAME}
+    return {"service": "Forge", "status": "ok", "model": MODEL_NAME}
 
 
 # ---- Projects
-@api_router.post("/projects", response_model=Project)
-async def create_project(payload: ProjectCreate):
-    project = Project(**payload.dict())
-    await db.projects.insert_one(project.dict())
-    return project
+@api.post("/projects", response_model=Project)
+async def create_project(body: ProjectCreate):
+    title = (body.title or "Yeni Proje").strip()[:80] or "Yeni Proje"
+    p = Project(title=title)
+    await db.projects.insert_one(p.dict())
+    return p
 
 
-@api_router.get("/projects", response_model=List[Project])
+@api.get("/projects", response_model=List[Project])
 async def list_projects():
-    docs = await db.projects.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    docs = await db.projects.find({}, {"_id": 0}).sort("updated_at", -1).to_list(500)
     return [Project(**d) for d in docs]
 
 
-@api_router.get("/projects/{project_id}", response_model=Project)
+@api.get("/projects/{project_id}", response_model=Project)
 async def get_project(project_id: str):
     doc = await db.projects.find_one({"id": project_id}, {"_id": 0})
     if not doc:
@@ -304,116 +216,126 @@ async def get_project(project_id: str):
     return Project(**doc)
 
 
-@api_router.delete("/projects/{project_id}")
+@api.delete("/projects/{project_id}")
 async def delete_project(project_id: str):
     await db.projects.delete_one({"id": project_id})
-    await db.artifacts.delete_many({"project_id": project_id})
+    await db.messages.delete_many({"project_id": project_id})
+    await db.files.delete_many({"project_id": project_id})
     return {"deleted": project_id}
 
 
-# ---- Artifacts
-@api_router.post("/projects/{project_id}/artifacts/{kind}", response_model=Artifact)
-async def generate_artifact(project_id: str, kind: str, locale: str = "tr"):
-    if kind not in ARTIFACT_PROMPTS:
-        raise HTTPException(400, f"Unknown artifact kind: {kind}")
+# ---- Messages
+@api.get("/projects/{project_id}/messages", response_model=List[Message])
+async def list_messages(project_id: str):
+    docs = await db.messages.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    return [Message(**d) for d in docs]
 
-    project_doc = await db.projects.find_one({"id": project_id}, {"_id": 0})
-    if not project_doc:
+
+@api.post("/projects/{project_id}/messages", response_model=SendMessageResult)
+async def send_message(project_id: str, body: MessageCreate):
+    project = await db.projects.find_one({"id": project_id}, {"_id": 0})
+    if not project:
         raise HTTPException(404, "Project not found")
+    if not body.content.strip():
+        raise HTTPException(400, "Empty message")
 
-    sys_tmpl, user_tmpl = ARTIFACT_PROMPTS[kind]
-    system = sys_tmpl.format(constitution=_system_for_locale(locale))
-    prompt = user_tmpl.format(
-        name=project_doc["name"],
-        idea=project_doc["idea"],
-        stage=project_doc.get("stage", "ideation"),
-    )
-    session_id = f"{project_id}:{kind}:{locale}"
-    content = await _generate_json(system, prompt, session_id)
+    # Save user turn
+    user_msg = Message(project_id=project_id, role="user", content=body.content.strip())
+    await db.messages.insert_one(user_msg.dict())
 
-    artifact = Artifact(project_id=project_id, kind=kind, content=content)
-    await db.artifacts.insert_one(artifact.dict())
-    # keep only the latest artifact per (project, kind) — cleaner UX
-    await db.artifacts.delete_many({
-        "project_id": project_id,
-        "kind": kind,
-        "id": {"$ne": artifact.id},
-    })
-    await db.projects.update_one({"id": project_id}, {"$set": {"updated_at": _now()}})
-    return artifact
+    # Auto-title from first user message
+    if project.get("message_count", 0) == 0:
+        auto_title = user_msg.content[:60].replace("\n", " ").strip()
+        if auto_title:
+            await db.projects.update_one(
+                {"id": project_id},
+                {"$set": {"title": auto_title}},
+            )
 
+    # Load full history and build transcript (exclude the just-inserted turn)
+    history_docs = await db.messages.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    transcript = [
+        {"role": m["role"], "content": m["content"]}
+        for m in history_docs
+        if m["id"] != user_msg.id
+    ]
 
-@api_router.get("/projects/{project_id}/artifacts", response_model=List[Artifact])
-async def list_artifacts(project_id: str):
-    docs = await db.artifacts.find({"project_id": project_id}, {"_id": 0}).to_list(200)
-    return [Artifact(**d) for d in docs]
-
-
-# ---- Decisions
-@api_router.post("/decisions", response_model=Decision)
-async def log_decision(payload: DecisionCreate, locale: str = "tr"):
-    system = _system_for_locale(locale) + "\nRespond in <= 60 words. Direct. No hedging."
-    prompt = (
-        f"Decision: {payload.title}\n"
-        f"Context: {payload.context}\n"
-        f"Classified as: {'Type 1 (irreversible)' if payload.decision_type=='type1' else 'Type 2 (reversible)'}\n\n"
-        "Critique this decision as a world-class co-founder. Point out one blind spot and one action."
-    )
+    # Call LLM
     try:
-        chat = _chat(f"decision:{uuid.uuid4()}", system)
-        critique = (await _send_with_retry(chat, UserMessage(text=prompt))).strip()
-    except Exception:
-        logging.exception("critique generation failed")
-        critique = None
+        raw = await _generate(f"forge:{project_id}", transcript, user_msg.content)
+    except Exception as e:
+        logging.exception("LLM generation failed")
+        raise HTTPException(500, f"LLM error: {e}")
 
-    decision = Decision(
-        title=payload.title,
-        context=payload.context,
-        decision_type=payload.decision_type,
-        project_id=payload.project_id,
-        ai_critique=critique,
+    prose, parsed_files = extract_files(raw)
+    if not prose and not parsed_files:
+        prose = raw  # fall back to full raw output
+
+    # Persist assistant message
+    assistant_msg = Message(
+        project_id=project_id,
+        role="assistant",
+        content=prose or "(boş yanıt)",
+        file_ids=[],
     )
-    await db.decisions.insert_one(decision.dict())
-    return decision
+    await db.messages.insert_one(assistant_msg.dict())
+
+    # Persist files
+    saved_files: List[FileEntry] = []
+    for f in parsed_files:
+        fe = FileEntry(
+            project_id=project_id,
+            message_id=assistant_msg.id,
+            path=f["path"],
+            language=f["language"],
+            content=f["content"],
+        )
+        await db.files.insert_one(fe.dict())
+        saved_files.append(fe)
+
+    if saved_files:
+        assistant_msg.file_ids = [f.id for f in saved_files]
+        await db.messages.update_one(
+            {"id": assistant_msg.id},
+            {"$set": {"file_ids": assistant_msg.file_ids}},
+        )
+
+    # Update project counters
+    await db.projects.update_one(
+        {"id": project_id},
+        {
+            "$set": {"updated_at": _now()},
+            "$inc": {"message_count": 2, "file_count": len(saved_files)},
+        },
+    )
+
+    return SendMessageResult(
+        user_message=user_msg,
+        assistant_message=assistant_msg,
+        files=saved_files,
+    )
 
 
-@api_router.get("/decisions", response_model=List[Decision])
-async def list_decisions():
-    docs = await db.decisions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [Decision(**d) for d in docs]
+# ---- Files
+@api.get("/projects/{project_id}/files", response_model=List[FileEntry])
+async def list_project_files(project_id: str):
+    """Return latest version of each file path in the project."""
+    docs = await db.files.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(4000)
+    by_path: Dict[str, dict] = {}
+    for d in docs:
+        by_path[d["path"]] = d
+    return [FileEntry(**d) for d in sorted(by_path.values(), key=lambda x: x["path"])]
 
 
-@api_router.delete("/decisions/{decision_id}")
-async def delete_decision(decision_id: str):
-    await db.decisions.delete_one({"id": decision_id})
-    return {"deleted": decision_id}
+@api.get("/files/{file_id}", response_model=FileEntry)
+async def get_file(file_id: str):
+    doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "File not found")
+    return FileEntry(**doc)
 
 
-# ---- Insights aggregation
-@api_router.get("/insights")
-async def insights():
-    project_count = await db.projects.count_documents({})
-    decision_count = await db.decisions.count_documents({})
-    artifact_count = await db.artifacts.count_documents({})
-    type1_count = await db.decisions.count_documents({"decision_type": "type1"})
-    type2_count = await db.decisions.count_documents({"decision_type": "type2"})
-
-    # avg PMF across latest pmf artifacts
-    pmf_docs = await db.artifacts.find({"kind": "pmf"}, {"_id": 0}).to_list(500)
-    scores = [d["content"].get("score") for d in pmf_docs if isinstance(d.get("content"), dict) and isinstance(d["content"].get("score"), (int, float))]
-    avg_pmf = round(sum(scores) / len(scores), 1) if scores else 0
-
-    return {
-        "projects": project_count,
-        "decisions": decision_count,
-        "artifacts": artifact_count,
-        "type1_decisions": type1_count,
-        "type2_decisions": type2_count,
-        "avg_pmf_score": avg_pmf,
-    }
-
-
-app.include_router(api_router)
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
@@ -425,9 +347,8 @@ app.add_middleware(
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
-logger = logging.getLogger(__name__)
 
 
 @app.on_event("shutdown")

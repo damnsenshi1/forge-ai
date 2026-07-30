@@ -1,9 +1,7 @@
 /**
- * Cofounder OS API client.
+ * Forge API client.
  * BASE = EXPO_PUBLIC_BACKEND_URL from .env, all routes are /api-prefixed.
  */
-import { getLocale } from "@/src/i18n";
-
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -21,74 +19,60 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export type Stage = 'ideation' | 'prototype' | 'beta' | 'launched';
-
 export interface Project {
   id: string;
-  name: string;
-  idea: string;
-  stage: Stage;
+  title: string;
   created_at: string;
   updated_at: string;
+  message_count: number;
+  file_count: number;
 }
 
-export interface Artifact {
+export interface Message {
   id: string;
   project_id: string;
-  kind: 'plan' | 'pmf' | 'moat' | 'premortem' | 'growth';
-  content: any;
+  role: 'user' | 'assistant';
+  content: string;
+  file_ids: string[];
   created_at: string;
 }
 
-export interface Decision {
+export interface FileEntry {
   id: string;
-  project_id?: string | null;
-  title: string;
-  context: string;
-  decision_type: 'type1' | 'type2';
-  outcome?: string | null;
-  ai_critique?: string | null;
+  project_id: string;
+  message_id: string;
+  path: string;
+  language: string;
+  content: string;
   created_at: string;
 }
 
-export interface Insights {
-  projects: number;
-  decisions: number;
-  artifacts: number;
-  type1_decisions: number;
-  type2_decisions: number;
-  avg_pmf_score: number;
+export interface SendMessageResult {
+  user_message: Message;
+  assistant_message: Message;
+  files: FileEntry[];
 }
 
 export const api = {
   listProjects: () => req<Project[]>('/projects'),
   getProject: (id: string) => req<Project>(`/projects/${id}`),
-  createProject: (p: { name: string; idea: string; stage?: Stage }) =>
-    req<Project>('/projects', { method: 'POST', body: JSON.stringify(p) }),
+  createProject: (title?: string) =>
+    req<Project>('/projects', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
   deleteProject: (id: string) =>
     req<{ deleted: string }>(`/projects/${id}`, { method: 'DELETE' }),
 
-  listArtifacts: (projectId: string) =>
-    req<Artifact[]>(`/projects/${projectId}/artifacts`),
-  generateArtifact: (projectId: string, kind: Artifact['kind']) =>
-    req<Artifact>(
-      `/projects/${projectId}/artifacts/${kind}?locale=${getLocale()}`,
-      { method: 'POST' },
-    ),
-
-  listDecisions: () => req<Decision[]>('/decisions'),
-  logDecision: (d: {
-    title: string;
-    context: string;
-    decision_type: 'type1' | 'type2';
-    project_id?: string;
-  }) =>
-    req<Decision>(`/decisions?locale=${getLocale()}`, {
+  listMessages: (projectId: string) =>
+    req<Message[]>(`/projects/${projectId}/messages`),
+  sendMessage: (projectId: string, content: string) =>
+    req<SendMessageResult>(`/projects/${projectId}/messages`, {
       method: 'POST',
-      body: JSON.stringify(d),
+      body: JSON.stringify({ content }),
     }),
-  deleteDecision: (id: string) =>
-    req<{ deleted: string }>(`/decisions/${id}`, { method: 'DELETE' }),
 
-  insights: () => req<Insights>('/insights'),
+  listFiles: (projectId: string) =>
+    req<FileEntry[]>(`/projects/${projectId}/files`),
+  getFile: (fileId: string) => req<FileEntry>(`/files/${fileId}`),
 };
