@@ -15,21 +15,23 @@ import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
 import { api, type Artifact, type Project } from "@/src/api";
+import { t, tSignal, useLocale } from "@/src/i18n";
 
 type Tab = "plan" | "pmf" | "moat" | "premortem" | "growth";
 
-const TABS: { key: Tab; label: string; icon: any }[] = [
-  { key: "plan", label: "Plan", icon: "git-branch-outline" },
-  { key: "pmf", label: "PMF", icon: "speedometer-outline" },
-  { key: "moat", label: "Moats", icon: "shield-checkmark-outline" },
-  { key: "premortem", label: "Pre-mortem", icon: "skull-outline" },
-  { key: "growth", label: "Growth", icon: "trending-up-outline" },
+const TAB_META: { key: Tab; icon: any }[] = [
+  { key: "plan", icon: "git-branch-outline" },
+  { key: "pmf", icon: "speedometer-outline" },
+  { key: "moat", icon: "shield-checkmark-outline" },
+  { key: "premortem", icon: "skull-outline" },
+  { key: "growth", icon: "trending-up-outline" },
 ];
 
 export default function ProjectWorkspace() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  useLocale();
   const [project, setProject] = useState<Project | null>(null);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [tab, setTab] = useState<Tab>("plan");
@@ -73,7 +75,7 @@ export default function ProjectWorkspace() {
       setArtifacts((prev) => [a, ...prev.filter((x) => x.kind !== kind)]);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e: any) {
-      setErr(e?.message ?? "Generation failed");
+      setErr(e?.message ?? t("errors.generateFailed"));
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
       setGenerating(null);
@@ -100,17 +102,12 @@ export default function ProjectWorkspace() {
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
-      {/* Header */}
       <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={16}
-          testID="workspace-back"
-        >
+        <Pressable onPress={() => router.back()} hitSlop={16} testID="workspace-back">
           <Ionicons name="chevron-back" size={26} color={theme.color.text} />
         </Pressable>
         <View style={{ flex: 1, marginHorizontal: theme.space.md }}>
-          <Text style={styles.eyebrow}>VENTURE</Text>
+          <Text style={styles.eyebrow}>{t("workspace.eyebrow")}</Text>
           <Text style={styles.title} numberOfLines={1}>{project.name}</Text>
         </View>
         <Pressable onPress={deleteProject} hitSlop={16} testID="workspace-delete">
@@ -118,13 +115,11 @@ export default function ProjectWorkspace() {
         </Pressable>
       </View>
 
-      {/* Idea card */}
       <View style={styles.ideaCard}>
-        <Text style={styles.ideaLabel}>THE IDEA</Text>
+        <Text style={styles.ideaLabel}>{t("workspace.ideaLabel")}</Text>
         <Text style={styles.ideaText}>{project.idea}</Text>
       </View>
 
-      {/* Tab strip — horizontal scroll */}
       <View style={styles.tabRowWrap}>
         <ScrollView
           horizontal
@@ -132,25 +127,25 @@ export default function ProjectWorkspace() {
           contentContainerStyle={styles.tabRow}
           testID="workspace-tab-scroll"
         >
-          {TABS.map((t) => {
-            const active = tab === t.key;
+          {TAB_META.map((meta) => {
+            const active = tab === meta.key;
             return (
               <Pressable
-                key={t.key}
-                testID={`workspace-tab-${t.key}`}
+                key={meta.key}
+                testID={`workspace-tab-${meta.key}`}
                 onPress={() => {
                   Haptics.selectionAsync().catch(() => {});
-                  setTab(t.key);
+                  setTab(meta.key);
                 }}
                 style={[styles.tabChip, active && styles.tabChipActive]}
               >
                 <Ionicons
-                  name={t.icon}
+                  name={meta.icon}
                   size={14}
                   color={active ? theme.color.brandGlow : theme.color.textDim}
                 />
                 <Text style={[styles.tabChipText, active && styles.tabChipTextActive]}>
-                  {t.label}
+                  {t(`workspace.tab.${meta.key}`)}
                 </Text>
               </Pressable>
             );
@@ -198,7 +193,7 @@ export default function ProjectWorkspace() {
               ) : (
                 <>
                   <Ionicons name="refresh" size={16} color={theme.color.brand} />
-                  <Text style={styles.regenBtnText}>Regenerate</Text>
+                  <Text style={styles.regenBtnText}>{t("workspace.regenerate")}</Text>
                 </>
               )}
             </Pressable>
@@ -209,40 +204,16 @@ export default function ProjectWorkspace() {
   );
 }
 
-// -------------------------------------------------------------- Artifact views
 function EmptyArtifact({
   kind, onGenerate, loading,
 }: { kind: Tab; onGenerate: () => void; loading: boolean }) {
-  const copy = {
-    plan: {
-      title: "Generate an execution plan",
-      body: "A 4–5 phase roadmap with tasks, success metrics, and kill criteria.",
-    },
-    pmf: {
-      title: "Score product-market fit",
-      body: "Superhuman 40% framework with signal breakdown and next experiments.",
-    },
-    moat: {
-      title: "Design the 10x moat matrix",
-      body: "Rank network effects, data flywheels, switching costs, and cost scaling.",
-    },
-    premortem: {
-      title: "Run a pre-mortem",
-      body: "Assume the venture failed. Identify top failure modes and mitigations.",
-    },
-    growth: {
-      title: "Design growth loops",
-      body: "Self-sustaining viral, content, or retention loops with expected k-factor.",
-    },
-  }[kind];
-
   return (
     <View style={styles.emptyArtifact}>
       <View style={styles.emptyGlyph}>
         <Ionicons name="sparkles-outline" size={30} color={theme.color.brand} />
       </View>
-      <Text style={styles.emptyTitle}>{copy.title}</Text>
-      <Text style={styles.emptyBody}>{copy.body}</Text>
+      <Text style={styles.emptyTitle}>{t(`workspace.empty.${kind}.title`)}</Text>
+      <Text style={styles.emptyBody}>{t(`workspace.empty.${kind}.body`)}</Text>
       <Pressable
         onPress={onGenerate}
         disabled={loading}
@@ -255,10 +226,10 @@ function EmptyArtifact({
         {loading ? (
           <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
             <ActivityIndicator color="#fff" />
-            <Text style={styles.primaryBtnText}>Reasoning…</Text>
+            <Text style={styles.primaryBtnText}>{t("workspace.reasoning")}</Text>
           </View>
         ) : (
-          <Text style={styles.primaryBtnText}>Generate</Text>
+          <Text style={styles.primaryBtnText}>{t("workspace.generate")}</Text>
         )}
       </Pressable>
     </View>
@@ -283,7 +254,7 @@ function PlanView({ content }: { content: any }) {
     <View>
       {content?.north_star && (
         <View style={styles.section}>
-          <Text style={styles.sectionLabel}>NORTH STAR</Text>
+          <Text style={styles.sectionLabel}>{t("workspace.section.northStar")}</Text>
           <Text style={styles.sectionBody}>{content.north_star}</Text>
         </View>
       )}
@@ -296,14 +267,14 @@ function PlanView({ content }: { content: any }) {
             <View style={{ flex: 1 }}>
               <Text style={styles.phaseTitle}>{p.title}</Text>
               <Text style={styles.phaseMeta}>
-                {p.duration_weeks ? `${p.duration_weeks}w · ` : ""}{p.objective}
+                {p.duration_weeks ? `${p.duration_weeks}h · ` : ""}{p.objective}
               </Text>
             </View>
           </View>
-          {Array.isArray(p.tasks) && p.tasks.map((t: string, ti: number) => (
+          {Array.isArray(p.tasks) && p.tasks.map((task: string, ti: number) => (
             <View key={ti} style={styles.taskRow}>
               <View style={styles.taskDot} />
-              <Text style={styles.taskText}>{t}</Text>
+              <Text style={styles.taskText}>{task}</Text>
             </View>
           ))}
           {p.success_metric && (
@@ -315,8 +286,15 @@ function PlanView({ content }: { content: any }) {
         </View>
       ))}
       {content?.kill_criteria && (
-        <View style={[styles.section, { borderLeftColor: theme.color.error, borderLeftWidth: 2, paddingLeft: theme.space.md }]}>
-          <Text style={[styles.sectionLabel, { color: theme.color.error }]}>KILL CRITERIA</Text>
+        <View
+          style={[
+            styles.section,
+            { borderLeftColor: theme.color.error, borderLeftWidth: 2, paddingLeft: theme.space.md },
+          ]}
+        >
+          <Text style={[styles.sectionLabel, { color: theme.color.error }]}>
+            {t("workspace.section.killCriteria")}
+          </Text>
           <Text style={styles.sectionBody}>{content.kill_criteria}</Text>
         </View>
       )}
@@ -330,7 +308,7 @@ function PmfView({ content }: { content: any }) {
   return (
     <View>
       <View style={styles.pmfDial}>
-        <Text style={styles.pmfLabel}>PMF SCORE</Text>
+        <Text style={styles.pmfLabel}>{t("workspace.section.pmfLabel")}</Text>
         <Text style={styles.pmfValue}>{score}</Text>
         <Text style={styles.pmfVerdict}>{content?.verdict ?? ""}</Text>
         <View style={styles.progressTrack}>
@@ -339,10 +317,10 @@ function PmfView({ content }: { content: any }) {
         </View>
       </View>
       <View style={styles.section}>
-        <Text style={styles.sectionLabel}>SIGNAL BREAKDOWN</Text>
+        <Text style={styles.sectionLabel}>{t("workspace.section.signalBreakdown")}</Text>
         {Object.entries(breakdown).map(([k, v]: any) => (
           <View key={k} style={styles.signalRow}>
-            <Text style={styles.signalKey}>{humanize(k)}</Text>
+            <Text style={styles.signalKey}>{tSignal(k)}</Text>
             <View style={styles.signalBarTrack}>
               <View style={[styles.signalBarFill, { width: `${(Number(v) / 10) * 100}%` }]} />
             </View>
@@ -352,7 +330,7 @@ function PmfView({ content }: { content: any }) {
       </View>
       {Array.isArray(content?.top_risks) && content.top_risks.length > 0 && (
         <View style={styles.section}>
-          <Text style={styles.sectionLabel}>TOP RISKS</Text>
+          <Text style={styles.sectionLabel}>{t("workspace.section.topRisks")}</Text>
           {content.top_risks.map((r: string, i: number) => (
             <BulletRow key={i} text={r} tint={theme.color.error} />
           ))}
@@ -360,7 +338,7 @@ function PmfView({ content }: { content: any }) {
       )}
       {Array.isArray(content?.next_experiments) && content.next_experiments.length > 0 && (
         <View style={styles.section}>
-          <Text style={styles.sectionLabel}>NEXT EXPERIMENTS</Text>
+          <Text style={styles.sectionLabel}>{t("workspace.section.nextExperiments")}</Text>
           {content.next_experiments.map((r: string, i: number) => (
             <BulletRow key={i} text={r} tint={theme.color.success} />
           ))}
@@ -376,7 +354,7 @@ function MoatView({ content }: { content: any }) {
     <View>
       {content?.moat_verdict && (
         <View style={styles.verdictBox}>
-          <Text style={styles.verdictLabel}>VERDICT</Text>
+          <Text style={styles.verdictLabel}>{t("workspace.section.verdict")}</Text>
           <Text style={styles.verdictValue}>{content.moat_verdict}</Text>
         </View>
       )}
@@ -400,7 +378,7 @@ function MoatView({ content }: { content: any }) {
       ))}
       {content?.primary_moat_recommendation && (
         <View style={styles.section}>
-          <Text style={styles.sectionLabel}>PRIORITIZE</Text>
+          <Text style={styles.sectionLabel}>{t("workspace.section.prioritize")}</Text>
           <Text style={styles.sectionBody}>{content.primary_moat_recommendation}</Text>
         </View>
       )}
@@ -414,7 +392,9 @@ function PremortemView({ content }: { content: any }) {
     <View>
       {content?.top_kill_risk && (
         <View style={[styles.verdictBox, { borderColor: theme.color.error, backgroundColor: "#25100F" }]}>
-          <Text style={[styles.verdictLabel, { color: theme.color.error }]}>TOP KILL RISK</Text>
+          <Text style={[styles.verdictLabel, { color: theme.color.error }]}>
+            {t("workspace.section.topKillRisk")}
+          </Text>
           <Text style={styles.verdictValue}>{content.top_kill_risk}</Text>
         </View>
       )}
@@ -424,8 +404,8 @@ function PremortemView({ content }: { content: any }) {
             <Text style={styles.moatType} numberOfLines={2}>{m.cause}</Text>
           </View>
           <View style={{ flexDirection: "row", gap: 6, marginBottom: theme.space.sm }}>
-            <SeverityTag label={`P: ${m.probability}`} level={m.probability} />
-            <SeverityTag label={`I: ${m.impact}`} level={m.impact} />
+            <SeverityTag label={`${t("workspace.severity.p")}: ${m.probability}`} level={m.probability} />
+            <SeverityTag label={`${t("workspace.severity.i")}: ${m.impact}`} level={m.impact} />
           </View>
           <View style={styles.tacticBox}>
             <Ionicons name="shield-outline" size={12} color={theme.color.success} />
@@ -443,7 +423,7 @@ function GrowthView({ content }: { content: any }) {
     <View>
       {content?.primary_loop && (
         <View style={styles.verdictBox}>
-          <Text style={styles.verdictLabel}>BUILD FIRST</Text>
+          <Text style={styles.verdictLabel}>{t("workspace.section.buildFirst")}</Text>
           <Text style={styles.verdictValue}>{content.primary_loop}</Text>
         </View>
       )}
@@ -455,14 +435,16 @@ function GrowthView({ content }: { content: any }) {
               <Text style={styles.loopTypeText}>{l.type}</Text>
             </View>
           </View>
-          <LoopStep label="TRIGGER" text={l.trigger} />
-          <LoopStep label="ACTION" text={l.action} />
-          <LoopStep label="REWARD" text={l.reward} />
-          <LoopStep label="REINVESTMENT" text={l.reinvestment} />
+          <LoopStep label={t("workspace.loop.trigger")} text={l.trigger} />
+          <LoopStep label={t("workspace.loop.action")} text={l.action} />
+          <LoopStep label={t("workspace.loop.reward")} text={l.reward} />
+          <LoopStep label={t("workspace.loop.reinvestment")} text={l.reinvestment} />
           {l.expected_k_factor && (
             <View style={styles.tacticBox}>
               <Ionicons name="analytics-outline" size={12} color={theme.color.brand} />
-              <Text style={styles.tacticText}>Expected K-factor: {l.expected_k_factor}</Text>
+              <Text style={styles.tacticText}>
+                {t("workspace.loop.kFactor", { value: l.expected_k_factor })}
+              </Text>
             </View>
           )}
         </View>
@@ -505,11 +487,6 @@ function RawJson({ content }: { content: any }) {
   return <Text style={styles.mono}>{JSON.stringify(content, null, 2)}</Text>;
 }
 
-function humanize(k: string) {
-  return k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-// -------------------------------------------------------------- Styles
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
   centered: { flex: 1, alignItems: "center", justifyContent: "center" },
@@ -520,12 +497,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-  eyebrow: {
-    color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700",
-  },
+  eyebrow: { color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700" },
   title: {
-    color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700", letterSpacing: -0.3,
-    marginTop: 2,
+    color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700",
+    letterSpacing: -0.3, marginTop: 2,
   },
   ideaCard: {
     marginHorizontal: theme.space.lg,
@@ -542,7 +517,11 @@ const styles = StyleSheet.create({
   ideaText: { color: theme.color.text, fontSize: theme.type.base, lineHeight: 20 },
 
   tabRowWrap: { height: 56, justifyContent: "center" },
-  tabRow: { paddingHorizontal: theme.space.lg, gap: theme.space.sm, alignItems: "center" },
+  tabRow: {
+    paddingHorizontal: theme.space.lg,
+    gap: theme.space.sm,
+    alignItems: "center",
+  },
   tabChip: {
     height: 36,
     flexDirection: "row",
@@ -584,7 +563,10 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
     marginBottom: theme.space.lg,
   },
-  emptyTitle: { color: theme.color.text, fontSize: theme.type.xl, fontWeight: "700", marginBottom: 6 },
+  emptyTitle: {
+    color: theme.color.text, fontSize: theme.type.xl, fontWeight: "700", marginBottom: 6,
+    textAlign: "center",
+  },
   emptyBody: {
     color: theme.color.textDim, fontSize: theme.type.base,
     textAlign: "center", lineHeight: 20, marginBottom: theme.space.xl,
@@ -593,7 +575,8 @@ const styles = StyleSheet.create({
   primaryBtn: {
     backgroundColor: theme.color.brand,
     paddingVertical: 14, paddingHorizontal: theme.space.xl,
-    borderRadius: theme.radius.md, alignItems: "center", justifyContent: "center",
+    borderRadius: theme.radius.md,
+    alignItems: "center", justifyContent: "center",
     minWidth: 200,
   },
   primaryBtnText: { color: "#fff", fontWeight: "700", fontSize: theme.type.lg },
@@ -614,7 +597,8 @@ const styles = StyleSheet.create({
 
   section: { marginBottom: theme.space.lg },
   sectionLabel: {
-    color: theme.color.textDim, fontSize: 10, fontWeight: "700", letterSpacing: 1.5, marginBottom: theme.space.sm,
+    color: theme.color.textDim, fontSize: 10, fontWeight: "700",
+    letterSpacing: 1.5, marginBottom: theme.space.sm,
   },
   sectionBody: { color: theme.color.text, fontSize: theme.type.base, lineHeight: 22 },
 
@@ -626,19 +610,30 @@ const styles = StyleSheet.create({
     borderColor: theme.color.border,
     marginBottom: theme.space.md,
   },
-  phaseHead: { flexDirection: "row", gap: 10, alignItems: "flex-start", marginBottom: theme.space.sm },
+  phaseHead: {
+    flexDirection: "row", gap: 10,
+    alignItems: "flex-start", marginBottom: theme.space.sm,
+  },
   phaseNumber: {
-    width: 26, height: 26, borderRadius: 13, backgroundColor: theme.color.brand,
+    width: 26, height: 26, borderRadius: 13,
+    backgroundColor: theme.color.brand,
     alignItems: "center", justifyContent: "center",
   },
   phaseNumberText: { color: "#fff", fontSize: 13, fontWeight: "800" },
   phaseTitle: { color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700" },
-  phaseMeta: { color: theme.color.textDim, fontSize: theme.type.sm, marginTop: 2, lineHeight: 18 },
-  taskRow: { flexDirection: "row", gap: 8, marginBottom: 6, alignItems: "flex-start" },
-  taskDot: {
-    width: 5, height: 5, borderRadius: 2.5, backgroundColor: theme.color.textFaint, marginTop: 8,
+  phaseMeta: {
+    color: theme.color.textDim, fontSize: theme.type.sm, marginTop: 2, lineHeight: 18,
   },
-  taskText: { color: theme.color.textDim, fontSize: theme.type.sm, flex: 1, lineHeight: 20 },
+  taskRow: {
+    flexDirection: "row", gap: 8, marginBottom: 6, alignItems: "flex-start",
+  },
+  taskDot: {
+    width: 5, height: 5, borderRadius: 2.5,
+    backgroundColor: theme.color.textFaint, marginTop: 8,
+  },
+  taskText: {
+    color: theme.color.textDim, fontSize: theme.type.sm, flex: 1, lineHeight: 20,
+  },
   metric: {
     flexDirection: "row", alignItems: "center", gap: 6, marginTop: theme.space.sm,
     padding: 8, borderRadius: theme.radius.sm, backgroundColor: theme.color.brandSoft,
@@ -655,8 +650,13 @@ const styles = StyleSheet.create({
     borderColor: theme.color.border,
   },
   pmfLabel: { color: theme.color.textDim, fontSize: 10, letterSpacing: 2, fontWeight: "700" },
-  pmfValue: { color: theme.color.brand, fontSize: 96, fontWeight: "800", letterSpacing: -4, lineHeight: 100 },
-  pmfVerdict: { color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", marginBottom: theme.space.md },
+  pmfValue: {
+    color: theme.color.brand, fontSize: 96, fontWeight: "800",
+    letterSpacing: -4, lineHeight: 100,
+  },
+  pmfVerdict: {
+    color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", marginBottom: theme.space.md,
+  },
   progressTrack: {
     width: "80%", height: 8, borderRadius: 4,
     backgroundColor: theme.color.surface4, overflow: "hidden", position: "relative",
@@ -671,10 +671,14 @@ const styles = StyleSheet.create({
   signalRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 },
   signalKey: { color: theme.color.textDim, fontSize: theme.type.sm, flex: 1.4 },
   signalBarTrack: {
-    flex: 2, height: 6, borderRadius: 3, backgroundColor: theme.color.surface4, overflow: "hidden",
+    flex: 2, height: 6, borderRadius: 3,
+    backgroundColor: theme.color.surface4, overflow: "hidden",
   },
   signalBarFill: { height: "100%", backgroundColor: theme.color.brand },
-  signalValue: { color: theme.color.text, fontSize: theme.type.sm, width: 44, textAlign: "right", fontWeight: "600" },
+  signalValue: {
+    color: theme.color.text, fontSize: theme.type.sm,
+    width: 44, textAlign: "right", fontWeight: "600",
+  },
 
   bulletRow: { flexDirection: "row", gap: 8, marginBottom: 6, alignItems: "flex-start" },
   bulletDot: { width: 5, height: 5, borderRadius: 2.5, marginTop: 8 },
@@ -688,8 +692,12 @@ const styles = StyleSheet.create({
     borderColor: theme.color.brand,
     marginBottom: theme.space.lg,
   },
-  verdictLabel: { color: theme.color.brandGlow, fontSize: 10, fontWeight: "700", letterSpacing: 1.5 },
-  verdictValue: { color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", marginTop: 4 },
+  verdictLabel: {
+    color: theme.color.brandGlow, fontSize: 10, fontWeight: "700", letterSpacing: 1.5,
+  },
+  verdictValue: {
+    color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", marginTop: 4,
+  },
 
   moat: {
     padding: theme.space.md,
@@ -701,9 +709,12 @@ const styles = StyleSheet.create({
   },
   moatHead: {
     flexDirection: "row", justifyContent: "space-between",
-    alignItems: "center", marginBottom: theme.space.sm, gap: theme.space.md,
+    alignItems: "center", marginBottom: theme.space.sm,
+    gap: theme.space.md,
   },
-  moatType: { color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", flex: 1 },
+  moatType: {
+    color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", flex: 1,
+  },
   moatStrength: { color: theme.color.brand, fontSize: theme.type.base, fontWeight: "700" },
   strengthTrack: {
     height: 4, borderRadius: 2, backgroundColor: theme.color.surface4,
@@ -732,21 +743,21 @@ const styles = StyleSheet.create({
   loopStepLabel: {
     color: theme.color.brand, fontSize: 9, fontWeight: "700", letterSpacing: 1.5,
   },
-  loopStepText: { color: theme.color.text, fontSize: theme.type.sm, marginTop: 2, lineHeight: 20 },
+  loopStepText: {
+    color: theme.color.text, fontSize: theme.type.sm, marginTop: 2, lineHeight: 20,
+  },
   loopTypeBadge: {
     paddingHorizontal: 8, paddingVertical: 3, borderRadius: theme.radius.pill,
     backgroundColor: theme.color.brandSoft,
   },
-  loopTypeText: { color: theme.color.brandGlow, fontSize: 10, fontWeight: "700", letterSpacing: 1 },
+  loopTypeText: {
+    color: theme.color.brandGlow, fontSize: 10, fontWeight: "700", letterSpacing: 1,
+  },
   severityTag: {
     paddingHorizontal: 8, paddingVertical: 3, borderRadius: theme.radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
   },
   severityText: { fontSize: 10, fontWeight: "700", letterSpacing: 0.5 },
 
-  mono: {
-    color: theme.color.textDim,
-    fontFamily: "Courier",
-    fontSize: 11,
-  },
+  mono: { color: theme.color.textDim, fontFamily: "Courier", fontSize: 11 },
 });

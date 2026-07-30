@@ -5,8 +5,12 @@ import { StyleSheet, View, Platform } from "react-native";
 import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
+import { t, useLocale } from "@/src/i18n";
 
 export default function TabsLayout() {
+  // Subscribe layout to locale changes so labels re-render on switch.
+  useLocale();
+
   return (
     <Tabs
       screenOptions={{
@@ -55,7 +59,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "Ventures",
+          title: t("nav.ventures"),
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="rocket-outline" size={size} color={color} />
           ),
@@ -65,7 +69,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="journal"
         options={{
-          title: "Journal",
+          title: t("nav.journal"),
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="book-outline" size={size} color={color} />
           ),
@@ -75,7 +79,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="insights"
         options={{
-          title: "Insights",
+          title: t("nav.insights"),
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="pulse-outline" size={size} color={color} />
           ),
@@ -85,7 +89,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: "Settings",
+          title: t("nav.settings"),
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="settings-outline" size={size} color={color} />
           ),

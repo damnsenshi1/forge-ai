@@ -20,11 +20,13 @@ import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
 import { api, type Decision } from "@/src/api";
+import { t, useLocale } from "@/src/i18n";
 
 type Filter = "all" | "type1" | "type2";
 
 export default function JournalScreen() {
   const insets = useSafeAreaInsets();
+  useLocale();
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -49,12 +51,17 @@ export default function JournalScreen() {
     filter === "all" ? true : d.decision_type === filter
   );
 
+  const filterLabel = (f: Filter) =>
+    f === "all" ? t("journal.filter.all") :
+    f === "type1" ? t("journal.filter.type1") :
+    t("journal.filter.type2");
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.header}>
         <View>
-          <Text style={styles.eyebrow}>DECISIONS</Text>
-          <Text style={styles.title}>Journal</Text>
+          <Text style={styles.eyebrow}>{t("journal.eyebrow")}</Text>
+          <Text style={styles.title}>{t("journal.title")}</Text>
         </View>
         <Pressable
           testID="log-decision-button"
@@ -65,11 +72,10 @@ export default function JournalScreen() {
           style={({ pressed }) => [styles.logBtn, pressed && { opacity: 0.8 }]}
         >
           <Ionicons name="add" size={18} color="#fff" />
-          <Text style={styles.logBtnText}>Log</Text>
+          <Text style={styles.logBtnText}>{t("journal.log")}</Text>
         </Pressable>
       </View>
 
-      {/* Filter chip row — sticky-header chrome */}
       <View style={styles.chipRowWrap}>
         <ScrollView
           horizontal
@@ -86,10 +92,8 @@ export default function JournalScreen() {
               }}
               style={[styles.chip, filter === f && styles.chipActive]}
             >
-              <Text
-                style={[styles.chipText, filter === f && styles.chipTextActive]}
-              >
-                {f === "all" ? "All" : f === "type1" ? "Type 1 · Irreversible" : "Type 2 · Reversible"}
+              <Text style={[styles.chipText, filter === f && styles.chipTextActive]}>
+                {filterLabel(f)}
               </Text>
             </Pressable>
           ))}
@@ -105,11 +109,8 @@ export default function JournalScreen() {
           <View style={styles.emptyGlyph}>
             <Ionicons name="book-outline" size={36} color={theme.color.brand} />
           </View>
-          <Text style={styles.emptyTitle}>No decisions yet</Text>
-          <Text style={styles.emptyBody}>
-            Log your first Type 1 or Type 2 decision. The AI will critique your
-            blind spots.
-          </Text>
+          <Text style={styles.emptyTitle}>{t("journal.emptyTitle")}</Text>
+          <Text style={styles.emptyBody}>{t("journal.emptyBody")}</Text>
         </View>
       ) : (
         <FlatList
@@ -120,16 +121,11 @@ export default function JournalScreen() {
             paddingBottom: 140,
             paddingTop: theme.space.md,
           }}
-          ItemSeparatorComponent={() => (
-            <View style={{ height: theme.space.md }} />
-          )}
+          ItemSeparatorComponent={() => <View style={{ height: theme.space.md }} />}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => {
-                setRefreshing(true);
-                load();
-              }}
+              onRefresh={() => { setRefreshing(true); load(); }}
               tintColor={theme.color.brand}
             />
           }
@@ -152,10 +148,7 @@ export default function JournalScreen() {
 function DecisionCard({ d, onDelete }: { d: Decision; onDelete: () => void }) {
   const isType1 = d.decision_type === "type1";
   return (
-    <View
-      testID={`decision-card-${d.id}`}
-      style={[styles.card, isType1 && styles.cardType1]}
-    >
+    <View testID={`decision-card-${d.id}`} style={[styles.card, isType1 && styles.cardType1]}>
       <View style={styles.decisionTopRow}>
         <View
           style={[
@@ -175,7 +168,7 @@ function DecisionCard({ d, onDelete }: { d: Decision; onDelete: () => void }) {
               { color: isType1 ? "#FFB3A0" : "#9BE7C4" },
             ]}
           >
-            {isType1 ? "TYPE 1 · IRREVERSIBLE" : "TYPE 2 · REVERSIBLE"}
+            {isType1 ? t("journal.type1Badge") : t("journal.type2Badge")}
           </Text>
         </View>
         <Pressable
@@ -192,7 +185,7 @@ function DecisionCard({ d, onDelete }: { d: Decision; onDelete: () => void }) {
       <Text style={styles.decisionContext}>{d.context}</Text>
       {d.ai_critique && (
         <View style={styles.critique}>
-          <Text style={styles.critiqueLabel}>CO-FOUNDER CRITIQUE</Text>
+          <Text style={styles.critiqueLabel}>{t("journal.critiqueLabel")}</Text>
           <Text style={styles.critiqueText}>{d.ai_critique}</Text>
         </View>
       )}
@@ -217,7 +210,7 @@ function LogDecisionModal({
 
   const submit = async () => {
     if (!title.trim() || !context.trim()) {
-      setErr("Both fields are required.");
+      setErr(t("errors.bothRequired"));
       return;
     }
     setSubmitting(true);
@@ -234,7 +227,7 @@ function LogDecisionModal({
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       onLogged(d);
     } catch (e: any) {
-      setErr(e?.message ?? "Failed to log.");
+      setErr(e?.message ?? t("errors.logFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -249,59 +242,54 @@ function LogDecisionModal({
         <Pressable style={styles.modalBackdrop} onPress={onClose} />
         <View style={styles.sheet}>
           <View style={styles.sheetHandle} />
-          <Text style={styles.sheetTitle}>Log a Decision</Text>
-          <Text style={styles.sheetSubtitle}>
-            Classify by reversibility. Type 2 decisions should be made fast.
-          </Text>
+          <Text style={styles.sheetTitle}>{t("journal.sheetTitle")}</Text>
+          <Text style={styles.sheetSubtitle}>{t("journal.sheetSubtitle")}</Text>
 
-          <Text style={styles.label}>Decision</Text>
+          <Text style={styles.label}>{t("journal.decisionField")}</Text>
           <TextInput
             testID="decision-title-input"
             value={title}
             onChangeText={setTitle}
-            placeholder="e.g. Move billing from Stripe to Paddle"
+            placeholder={t("journal.decisionPlaceholder")}
             placeholderTextColor={theme.color.textFaint}
             style={styles.input}
             maxLength={120}
           />
 
-          <Text style={styles.label}>Context</Text>
+          <Text style={styles.label}>{t("journal.contextField")}</Text>
           <TextInput
             testID="decision-context-input"
             value={context}
             onChangeText={setContext}
-            placeholder="Why now? What are the tradeoffs?"
+            placeholder={t("journal.contextPlaceholder")}
             placeholderTextColor={theme.color.textFaint}
             style={[styles.input, { minHeight: 80, textAlignVertical: "top" }]}
             multiline
             maxLength={500}
           />
 
-          <Text style={styles.label}>Type</Text>
+          <Text style={styles.label}>{t("journal.typeField")}</Text>
           <View style={{ flexDirection: "row", gap: theme.space.sm }}>
-            {(["type2", "type1"] as const).map((t) => (
+            {(["type2", "type1"] as const).map((tp) => (
               <Pressable
-                key={t}
-                testID={`decision-type-${t}`}
+                key={tp}
+                testID={`decision-type-${tp}`}
                 onPress={() => {
                   Haptics.selectionAsync().catch(() => {});
-                  setType(t);
+                  setType(tp);
                 }}
-                style={[
-                  styles.typePick,
-                  type === t && styles.typePickActive,
-                ]}
+                style={[styles.typePick, type === tp && styles.typePickActive]}
               >
                 <Text
                   style={[
                     styles.typePickTitle,
-                    type === t && { color: theme.color.text },
+                    type === tp && { color: theme.color.text },
                   ]}
                 >
-                  {t === "type1" ? "Type 1" : "Type 2"}
+                  {tp === "type1" ? t("journal.type1Short") : t("journal.type2Short")}
                 </Text>
                 <Text style={styles.typePickSub}>
-                  {t === "type1" ? "Irreversible" : "Reversible"}
+                  {tp === "type1" ? t("journal.type1Sub") : t("journal.type2Sub")}
                 </Text>
               </Pressable>
             ))}
@@ -317,7 +305,7 @@ function LogDecisionModal({
                 pressed && { opacity: 0.7 },
               ]}
             >
-              <Text style={styles.secondaryBtnText}>Cancel</Text>
+              <Text style={styles.secondaryBtnText}>{t("common.cancel")}</Text>
             </Pressable>
             <Pressable
               testID="decision-submit"
@@ -332,7 +320,7 @@ function LogDecisionModal({
               {submitting ? (
                 <ActivityIndicator color="#fff" />
               ) : (
-                <Text style={styles.primaryBtnText}>Log & Critique</Text>
+                <Text style={styles.primaryBtnText}>{t("journal.submit")}</Text>
               )}
             </Pressable>
           </View>
@@ -354,39 +342,33 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
   },
   eyebrow: {
-    color: theme.color.brand,
-    letterSpacing: 2,
-    fontSize: 10,
-    fontWeight: "700",
+    color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700",
     marginBottom: 2,
   },
   title: {
-    color: theme.color.text,
-    fontSize: theme.type.xxxl,
-    fontWeight: "700",
+    color: theme.color.text, fontSize: theme.type.xxxl, fontWeight: "700",
     letterSpacing: -0.5,
   },
   logBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
+    flexDirection: "row", alignItems: "center", gap: 4,
     backgroundColor: theme.color.brand,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 12, paddingVertical: 8,
     borderRadius: theme.radius.pill,
   },
   logBtnText: { color: "#fff", fontWeight: "700", fontSize: 12 },
 
   chipRowWrap: {
-    height: 56,
-    justifyContent: "center",
+    height: 56, justifyContent: "center",
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.color.divider,
   },
-  chipRow: { paddingHorizontal: theme.space.lg, gap: theme.space.sm, alignItems: "center" },
+  chipRow: {
+    paddingHorizontal: theme.space.lg,
+    gap: theme.space.sm,
+    alignItems: "center",
+  },
   chip: {
-    height: 36,
-    justifyContent: "center",
+    height: 36, justifyContent: "center",
     paddingHorizontal: 14,
     borderRadius: theme.radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
@@ -408,39 +390,23 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.color.border,
   },
-  cardType1: {
-    borderColor: "#4B1620",
-  },
+  cardType1: { borderColor: "#4B1620" },
   decisionTopRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: theme.space.md,
+    flexDirection: "row", justifyContent: "space-between",
+    alignItems: "center", marginBottom: theme.space.md,
   },
   typeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    flexDirection: "row", alignItems: "center", gap: 6,
+    paddingHorizontal: 8, paddingVertical: 4,
     borderRadius: theme.radius.pill,
   },
   typeDot: { width: 6, height: 6, borderRadius: 3 },
-  typeBadgeText: {
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 0.5,
-  },
+  typeBadgeText: { fontSize: 10, fontWeight: "700", letterSpacing: 0.5 },
   decisionTitle: {
-    color: theme.color.text,
-    fontSize: theme.type.lg,
-    fontWeight: "700",
-    marginBottom: 4,
+    color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700", marginBottom: 4,
   },
   decisionContext: {
-    color: theme.color.textDim,
-    fontSize: theme.type.base,
-    lineHeight: 20,
+    color: theme.color.textDim, fontSize: theme.type.base, lineHeight: 20,
   },
   critique: {
     marginTop: theme.space.md,
@@ -451,52 +417,35 @@ const styles = StyleSheet.create({
     borderLeftColor: theme.color.brand,
   },
   critiqueLabel: {
-    color: theme.color.brand,
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 1,
-    marginBottom: 6,
+    color: theme.color.brand, fontSize: 10, fontWeight: "700",
+    letterSpacing: 1, marginBottom: 6,
   },
-  critiqueText: {
-    color: theme.color.text,
-    fontSize: theme.type.base,
-    lineHeight: 20,
-  },
+  critiqueText: { color: theme.color.text, fontSize: theme.type.base, lineHeight: 20 },
 
   empty: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
+    flex: 1, alignItems: "center", justifyContent: "center",
     paddingHorizontal: theme.space.xl,
   },
   emptyGlyph: {
-    width: 76,
-    height: 76,
-    borderRadius: theme.radius.lg,
+    width: 76, height: 76, borderRadius: theme.radius.lg,
     backgroundColor: theme.color.brandSoft,
-    alignItems: "center",
-    justifyContent: "center",
+    alignItems: "center", justifyContent: "center",
     marginBottom: theme.space.lg,
   },
   emptyTitle: {
-    color: theme.color.text,
-    fontSize: theme.type.xxl,
-    fontWeight: "700",
+    color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700",
     marginBottom: theme.space.sm,
   },
   emptyBody: {
-    color: theme.color.textDim,
-    fontSize: theme.type.base,
-    textAlign: "center",
-    lineHeight: 20,
+    color: theme.color.textDim, fontSize: theme.type.base,
+    textAlign: "center", lineHeight: 20,
   },
 
   modalRoot: { flex: 1, justifyContent: "flex-end" },
   modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
   sheet: {
     backgroundColor: theme.color.surface2,
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
+    borderTopLeftRadius: 28, borderTopRightRadius: 28,
     padding: theme.space.xl,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderColor: theme.color.borderStrong,
@@ -504,20 +453,16 @@ const styles = StyleSheet.create({
   sheetHandle: {
     width: 40, height: 4, borderRadius: 2,
     backgroundColor: theme.color.surface4,
-    alignSelf: "center",
-    marginBottom: theme.space.md,
+    alignSelf: "center", marginBottom: theme.space.md,
   },
   sheetTitle: { color: theme.color.text, fontSize: theme.type.xxl, fontWeight: "700" },
   sheetSubtitle: {
-    color: theme.color.textDim,
-    fontSize: theme.type.base,
-    marginBottom: theme.space.md,
-    lineHeight: 20,
+    color: theme.color.textDim, fontSize: theme.type.base,
+    marginBottom: theme.space.md, lineHeight: 20,
   },
   label: {
     color: theme.color.textDim, fontSize: 11, fontWeight: "700",
     letterSpacing: 1, marginTop: theme.space.md, marginBottom: 6,
-    textTransform: "uppercase",
   },
   input: {
     backgroundColor: theme.color.surface,
@@ -542,14 +487,10 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.brandSoft,
   },
   typePickTitle: {
-    color: theme.color.textDim,
-    fontSize: theme.type.lg,
-    fontWeight: "700",
+    color: theme.color.textDim, fontSize: theme.type.lg, fontWeight: "700",
   },
   typePickSub: {
-    color: theme.color.textFaint,
-    fontSize: theme.type.sm,
-    marginTop: 2,
+    color: theme.color.textFaint, fontSize: theme.type.sm, marginTop: 2,
   },
   err: { color: theme.color.error, fontSize: theme.type.base, marginTop: theme.space.md },
   sheetActions: {
@@ -562,8 +503,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: theme.space.xl,
     borderRadius: theme.radius.md,
-    alignItems: "center",
-    justifyContent: "center",
+    alignItems: "center", justifyContent: "center",
   },
   primaryBtnText: { color: "#fff", fontWeight: "700", fontSize: theme.type.lg },
   secondaryBtn: {

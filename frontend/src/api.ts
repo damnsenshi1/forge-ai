@@ -2,6 +2,8 @@
  * Cofounder OS API client.
  * BASE = EXPO_PUBLIC_BACKEND_URL from .env, all routes are /api-prefixed.
  */
+import { getLocale } from "@/src/i18n";
+
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -69,7 +71,10 @@ export const api = {
   listArtifacts: (projectId: string) =>
     req<Artifact[]>(`/projects/${projectId}/artifacts`),
   generateArtifact: (projectId: string, kind: Artifact['kind']) =>
-    req<Artifact>(`/projects/${projectId}/artifacts/${kind}`, { method: 'POST' }),
+    req<Artifact>(
+      `/projects/${projectId}/artifacts/${kind}?locale=${getLocale()}`,
+      { method: 'POST' },
+    ),
 
   listDecisions: () => req<Decision[]>('/decisions'),
   logDecision: (d: {
@@ -77,7 +82,11 @@ export const api = {
     context: string;
     decision_type: 'type1' | 'type2';
     project_id?: string;
-  }) => req<Decision>('/decisions', { method: 'POST', body: JSON.stringify(d) }),
+  }) =>
+    req<Decision>(`/decisions?locale=${getLocale()}`, {
+      method: 'POST',
+      body: JSON.stringify(d),
+    }),
   deleteDecision: (id: string) =>
     req<{ deleted: string }>(`/decisions/${id}`, { method: 'DELETE' }),
 

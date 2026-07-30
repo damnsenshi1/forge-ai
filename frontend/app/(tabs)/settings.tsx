@@ -1,38 +1,75 @@
-import { View, Text, StyleSheet, ScrollView } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
+import { t, useLocale, type Locale } from "@/src/i18n";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
+  const [locale, setLocale] = useLocale();
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.header}>
-        <Text style={styles.eyebrow}>COFOUNDER OS</Text>
-        <Text style={styles.title}>Settings</Text>
+        <Text style={styles.eyebrow}>{t("brand.eyebrow")}</Text>
+        <Text style={styles.title}>{t("settings.title")}</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: theme.space.lg, paddingBottom: 140 }}>
-        <Section title="Core">
-          <Row icon="hardware-chip-outline" label="AI Model" value="Claude Sonnet 4.5" />
-          <Row icon="server-outline" label="Runtime" value="FastAPI + MongoDB" />
-          <Row icon="pulse-outline" label="Version" value="1.0.0 · Phase 1" />
+        <Section title={t("settings.section.core")}>
+          <Row icon="hardware-chip-outline" label={t("settings.row.aiModel")} value={t("settings.aiModelValue")} />
+          <Row icon="server-outline" label={t("settings.row.runtime")} value={t("settings.runtimeValue")} />
+          <Row icon="pulse-outline" label={t("settings.row.version")} value={t("settings.versionValue")} />
         </Section>
 
-        <Section title="Constitution">
-          <Text style={styles.body}>
-            Cofounder OS operates under the Version 11 Constitution: Default-Alive
-            unit economics, 10x defensibility moats, first-principles reasoning,
-            Stripe/Linear/Apple craftsmanship. AI outputs are held to these
-            standards.
-          </Text>
+        <Section title={t("settings.section.language")}>
+          <View style={styles.row}>
+            <View style={styles.rowLeft}>
+              <Ionicons name="language-outline" size={16} color={theme.color.textDim} />
+              <Text style={styles.rowLabel}>{t("settings.row.language")}</Text>
+            </View>
+            <View style={styles.pillRow}>
+              {(["tr", "en"] as Locale[]).map((l) => {
+                const active = locale === l;
+                return (
+                  <Pressable
+                    key={l}
+                    testID={`language-${l}`}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setLocale(l);
+                    }}
+                    style={[styles.langPill, active && styles.langPillActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.langPillText,
+                        active && styles.langPillTextActive,
+                      ]}
+                    >
+                      {l === "tr" ? "TR" : "EN"}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          <View style={styles.hintRow}>
+            <Ionicons name="information-circle-outline" size={14} color={theme.color.textFaint} />
+            <Text style={styles.hintText}>{t("settings.row.languageHint")}</Text>
+          </View>
         </Section>
 
-        <Section title="Roadmap">
-          <RoadmapRow phase="Phase 1" title="Cognitive Core MVP" state="active" />
-          <RoadmapRow phase="Phase 2" title="Strategy Engines · Pre-mortems + Growth Loops" state="next" />
-          <RoadmapRow phase="Phase 3" title="Governance · Auth + Cloud Sync + Sharing" state="future" />
-          <RoadmapRow phase="Phase 4" title="Autonomous Ops · Streaming + A/B + Telemetry" state="future" />
+        <Section title={t("settings.section.constitution")}>
+          <Text style={styles.body}>{t("settings.constitution")}</Text>
+        </Section>
+
+        <Section title={t("settings.section.roadmap")}>
+          <RoadmapRow phase={t("settings.roadmap.p1")} title={t("settings.roadmap.p1Title")} state="active" />
+          <RoadmapRow phase={t("settings.roadmap.p2")} title={t("settings.roadmap.p2Title")} state="next" />
+          <RoadmapRow phase={t("settings.roadmap.p3")} title={t("settings.roadmap.p3Title")} state="future" />
+          <RoadmapRow phase={t("settings.roadmap.p4")} title={t("settings.roadmap.p4Title")} state="future" />
         </Section>
       </ScrollView>
     </View>
@@ -76,7 +113,7 @@ function RoadmapRow({ phase, title, state }: { phase: string; title: string; sta
       </View>
       {state === "active" && (
         <View style={styles.activeBadge}>
-          <Text style={styles.activeBadgeText}>SHIPPING</Text>
+          <Text style={styles.activeBadgeText}>{t("settings.shipping")}</Text>
         </View>
       )}
     </View>
@@ -92,16 +129,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.color.divider,
   },
-  eyebrow: {
-    color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700",
-  },
+  eyebrow: { color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700" },
   title: {
-    color: theme.color.text, fontSize: theme.type.xxxl, fontWeight: "700", letterSpacing: -0.5,
-    marginTop: 2,
+    color: theme.color.text, fontSize: theme.type.xxxl, fontWeight: "700",
+    letterSpacing: -0.5, marginTop: 2,
   },
   sectionTitle: {
     color: theme.color.textDim, fontSize: 11, fontWeight: "700", letterSpacing: 1.5,
-    textTransform: "uppercase", marginBottom: theme.space.sm, marginLeft: 4,
+    marginBottom: theme.space.sm, marginLeft: 4,
   },
   sectionCard: {
     backgroundColor: theme.color.surface2,
@@ -137,4 +172,32 @@ const styles = StyleSheet.create({
   activeBadgeText: {
     color: theme.color.brandGlow, fontSize: 9, fontWeight: "700", letterSpacing: 1,
   },
+  pillRow: { flexDirection: "row", gap: 6 },
+  langPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  langPillActive: {
+    backgroundColor: theme.color.brandSoft,
+    borderColor: theme.color.brand,
+  },
+  langPillText: {
+    color: theme.color.textDim,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 1,
+  },
+  langPillTextActive: { color: theme.color.brandGlow },
+  hintRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: theme.space.md,
+    paddingVertical: 10,
+  },
+  hintText: { color: theme.color.textFaint, fontSize: theme.type.sm, flex: 1 },
 });

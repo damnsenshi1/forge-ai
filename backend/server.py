@@ -98,6 +98,22 @@ Operate under these non-negotiable principles from the Version 11 Constitution:
 - Reject AI-slop. Be specific, sharp, contrarian when justified. No hedging fluff.
 - Output ONLY valid JSON when asked for JSON. No prose outside the JSON body."""
 
+LOCALE_INSTRUCTIONS: Dict[str, str] = {
+    "tr": (
+        "\n\nLANGUAGE DIRECTIVE: Respond entirely in TURKISH. "
+        "All human-readable string values in the JSON MUST be written in natural, "
+        "professional Turkish. Keep JSON keys and enum values in English exactly as specified in the schema "
+        "(e.g. 'Weak', 'Emerging', 'Strong', 'Category-Defining' for verdicts; 'Low', 'Medium', 'High' for severity; "
+        "'Viral', 'Content', 'Paid', 'Retention' for loop types). "
+        "Do not translate proper nouns like Stripe, Figma, GitHub."
+    ),
+    "en": "",
+}
+
+
+def _system_for_locale(locale: str) -> str:
+    return CONSTITUTION + LOCALE_INSTRUCTIONS.get(locale, "")
+
 
 # ---------------------------------------------------------------- LLM helpers
 def _chat(session_id: str, system: str) -> LlmChat:
@@ -297,7 +313,7 @@ async def delete_project(project_id: str):
 
 # ---- Artifacts
 @api_router.post("/projects/{project_id}/artifacts/{kind}", response_model=Artifact)
-async def generate_artifact(project_id: str, kind: str):
+async def generate_artifact(project_id: str, kind: str, locale: str = "tr"):
     if kind not in ARTIFACT_PROMPTS:
         raise HTTPException(400, f"Unknown artifact kind: {kind}")
 
@@ -306,13 +322,13 @@ async def generate_artifact(project_id: str, kind: str):
         raise HTTPException(404, "Project not found")
 
     sys_tmpl, user_tmpl = ARTIFACT_PROMPTS[kind]
-    system = sys_tmpl.format(constitution=CONSTITUTION)
+    system = sys_tmpl.format(constitution=_system_for_locale(locale))
     prompt = user_tmpl.format(
         name=project_doc["name"],
         idea=project_doc["idea"],
         stage=project_doc.get("stage", "ideation"),
     )
-    session_id = f"{project_id}:{kind}"
+    session_id = f"{project_id}:{kind}:{locale}"
     content = await _generate_json(system, prompt, session_id)
 
     artifact = Artifact(project_id=project_id, kind=kind, content=content)
@@ -335,8 +351,8 @@ async def list_artifacts(project_id: str):
 
 # ---- Decisions
 @api_router.post("/decisions", response_model=Decision)
-async def log_decision(payload: DecisionCreate):
-    system = CONSTITUTION + "\nRespond in <= 60 words. Direct. No hedging."
+async def log_decision(payload: DecisionCreate, locale: str = "tr"):
+    system = _system_for_locale(locale) + "\nRespond in <= 60 words. Direct. No hedging."
     prompt = (
         f"Decision: {payload.title}\n"
         f"Context: {payload.context}\n"
