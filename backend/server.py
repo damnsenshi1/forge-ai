@@ -37,8 +37,32 @@ client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ["DB_NAME"]]
 
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
-MODEL_PROVIDER = "anthropic"
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+
+# Model registry: key -> (provider, model, label)
+MODELS: Dict[str, Dict[str, str]] = {
+    "claude-sonnet-4-5": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-5-20250929",
+        "label": "Claude Sonnet 4.5",
+    },
+    "gpt-5": {
+        "provider": "openai",
+        "model": "gpt-5",
+        "label": "GPT-5",
+    },
+    "gemini-2.5-pro": {
+        "provider": "gemini",
+        "model": "gemini-2.5-pro",
+        "label": "Gemini 2.5 Pro",
+    },
+}
+DEFAULT_MODEL = "claude-sonnet-4-5"
+
+
+def resolve_model(key: Optional[str]) -> tuple[str, str]:
+    entry = MODELS.get(key or DEFAULT_MODEL, MODELS[DEFAULT_MODEL])
+    return entry["provider"], entry["model"]
+
 
 app = FastAPI(title="Forge API", version="1.0.0")
 api = APIRouter(prefix="/api")
@@ -56,10 +80,19 @@ class Project(BaseModel):
     updated_at: str = Field(default_factory=_now)
     message_count: int = 0
     file_count: int = 0
+    archived: bool = False
+    model: str = DEFAULT_MODEL
 
 
 class ProjectCreate(BaseModel):
     title: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ProjectUpdate(BaseModel):
+    title: Optional[str] = None
+    archived: Optional[bool] = None
+    model: Optional[str] = None
 
 
 class Message(BaseModel):
@@ -72,9 +105,35 @@ class Message(BaseModel):
     created_at: str = Field(default_factory=_now)
 
 
+class TextAttachment(BaseModel):
+    name: str
+    content: str
+
+
 class MessageCreate(BaseModel):
     content: str
     image_base64: Optional[str] = None
+    attachments: List[TextAttachment] = []
+
+
+class MemoryEntry(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    content: str
+    enabled: bool = True
+    created_at: str = Field(default_factory=_now)
+
+
+class MemoryCreate(BaseModel):
+    content: str
+
+
+class MemoryUpdate(BaseModel):
+    content: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+class FileUpdate(BaseModel):
+    content: str
 
 
 class FileEntry(BaseModel):
@@ -201,11 +260,25 @@ def extract_files(raw: str) -> tuple[str, list[dict]]:
     return prose, files
 
 
+async def _load_memory_block() -> str:
+    """Enabled user memories, injected into the system prompt."""
+    docs = await db.memories.find({"enabled": True}, {"_id": 0}).sort("created_at", 1).to_list(200)
+    if not docs:
+        return ""
+    items = "\n".join(f"- {d['content']}" for d in docs)
+    return (
+        "\n\n# USER MEMORY\n"
+        "Facts and preferences the user asked you to remember. "
+        "Apply them silently when relevant:\n" + items
+    )
+
+
 async def _generate(
     session_id: str,
     transcript: list[dict],
     new_user_msg: str,
     image_base64: Optional[str] = None,
+    model_key: Optional[str] = None,
 ) -> str:
     """Stateless call: bundle history into a single user message.
     Optionally attaches an image (for vision-enabled turns)."""
@@ -224,11 +297,12 @@ async def _generate(
     else:
         prompt = new_user_msg
 
+    provider, model = resolve_model(model_key)
     chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
         session_id=session_id,
-        system_message=SYSTEM_PROMPT,
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+        system_message=SYSTEM_PROMPT + await _load_memory_block(),
+    ).with_model(provider, model)
 
     msg_kwargs: Dict[str, Any] = {"text": prompt}
     if image_base64:
@@ -257,6 +331,7 @@ async def _validate_and_fix(
     session_id: str,
     user_request: str,
     files: list[dict],
+    model_key: Optional[str] = None,
 ) -> tuple[list[dict], int]:
     """
     Second-pass code review. Returns (updated_files_by_path, fix_count).
@@ -288,11 +363,12 @@ OUTPUT PROTOCOL — follow exactly:
 - If NO issues: respond with the single token NO_CHANGES on its own line.
 - If issues: re-emit ONLY the files that CHANGED, using the SAME ===FILE:=== format. Do NOT restate untouched files. Do NOT add prose before or after. Full file contents only."""
 
+    provider, model = resolve_model(model_key)
     chat = LlmChat(
         api_key=EMERGENT_LLM_KEY,
         session_id=f"{session_id}:review",
         system_message="You are a strict code reviewer. You return either 'NO_CHANGES' or corrected files in the ===FILE:=== protocol.",
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+    ).with_model(provider, model)
 
     try:
         raw = (await chat.send_message(UserMessage(text=prompt))).strip()
@@ -318,14 +394,17 @@ async def _run_generation_job(
     project_id: str,
     user_msg: Message,
     transcript: list[dict],
+    model_key: Optional[str] = None,
+    prompt_content: Optional[str] = None,
 ) -> None:
     try:
         _JOBS[job_id]["phase"] = "generating"
         raw = await _generate(
             f"forge:{project_id}",
             transcript,
-            user_msg.content,
+            prompt_content or user_msg.content,
             image_base64=user_msg.image_base64,
+            model_key=model_key,
         )
         prose, parsed_files = extract_files(raw)
 
@@ -335,6 +414,7 @@ async def _run_generation_job(
             _JOBS[job_id]["phase"] = "validating"
             fixed, fix_count = await _validate_and_fix(
                 f"forge:{project_id}", user_msg.content, parsed_files,
+                model_key=model_key,
             )
             if fixed:
                 by_path = {f["path"]: f for f in parsed_files}
@@ -409,22 +489,62 @@ async def _run_generation_job(
 # ---------------------------------------------------------------- Routes
 @api.get("/")
 async def root():
-    return {"service": "Forge", "status": "ok", "model": MODEL_NAME}
+    return {"service": "Forge", "status": "ok", "model": MODELS[DEFAULT_MODEL]["model"]}
+
+
+@api.get("/models")
+async def list_models():
+    return {
+        "default": DEFAULT_MODEL,
+        "models": [
+            {"key": k, "provider": v["provider"], "label": v["label"]}
+            for k, v in MODELS.items()
+        ],
+    }
 
 
 # ---- Projects
 @api.post("/projects", response_model=Project)
 async def create_project(body: ProjectCreate):
     title = (body.title or "Yeni Proje").strip()[:80] or "Yeni Proje"
-    p = Project(title=title)
+    model = body.model if body.model in MODELS else DEFAULT_MODEL
+    p = Project(title=title, model=model)
     await db.projects.insert_one(p.dict())
     return p
 
 
 @api.get("/projects", response_model=List[Project])
-async def list_projects():
-    docs = await db.projects.find({}, {"_id": 0}).sort("updated_at", -1).to_list(500)
+async def list_projects(q: Optional[str] = None, archived: Optional[bool] = None):
+    query: Dict[str, Any] = {}
+    if q:
+        query["title"] = {"$regex": re.escape(q.strip()), "$options": "i"}
+    if archived is not None:
+        query["archived"] = archived if archived else {"$ne": True}
+    docs = await db.projects.find(query, {"_id": 0}).sort("updated_at", -1).to_list(500)
     return [Project(**d) for d in docs]
+
+
+@api.patch("/projects/{project_id}", response_model=Project)
+async def update_project(project_id: str, body: ProjectUpdate):
+    updates: Dict[str, Any] = {}
+    if body.title is not None:
+        title = body.title.strip()[:80]
+        if title:
+            updates["title"] = title
+    if body.archived is not None:
+        updates["archived"] = body.archived
+    if body.model is not None:
+        if body.model not in MODELS:
+            raise HTTPException(400, "Unknown model")
+        updates["model"] = body.model
+    if not updates:
+        raise HTTPException(400, "Nothing to update")
+    updates["updated_at"] = _now()
+    res = await db.projects.update_one({"id": project_id}, {"$set": updates})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Project not found")
+    doc = await db.projects.find_one({"id": project_id}, {"_id": 0})
+    return Project(**doc)
 
 
 @api.get("/projects/{project_id}", response_model=Project)
@@ -464,10 +584,20 @@ async def send_message(project_id: str, body: MessageCreate):
         raise HTTPException(400, "Empty message")
 
     # Save user turn (counts as 1 message immediately)
+    content = body.content.strip()
+    prompt_content = content
+    if body.attachments:
+        names = ", ".join(a.name for a in body.attachments)
+        content = f"{content}\n\n📎 {names}".strip()
+        attach_text = "\n\n".join(
+            f"===ATTACHED FILE: {a.name}===\n{a.content[:60000]}"
+            for a in body.attachments
+        )
+        prompt_content = f"{prompt_content}\n\n{attach_text}"
     user_msg = Message(
         project_id=project_id,
         role="user",
-        content=body.content.strip(),
+        content=content,
         image_base64=body.image_base64,
     )
     await db.messages.insert_one(user_msg.dict())
@@ -506,7 +636,11 @@ async def send_message(project_id: str, body: MessageCreate):
         "error": None,
         "completed_at": None,
     }
-    asyncio.create_task(_run_generation_job(job_id, project_id, user_msg, transcript))
+    asyncio.create_task(_run_generation_job(
+        job_id, project_id, user_msg, transcript,
+        model_key=project.get("model"),
+        prompt_content=prompt_content,
+    ))
 
     return {"job_id": job_id, "user_message": user_msg.dict()}
 
@@ -536,6 +670,54 @@ async def get_file(file_id: str):
     if not doc:
         raise HTTPException(404, "File not found")
     return FileEntry(**doc)
+
+
+@api.put("/files/{file_id}", response_model=FileEntry)
+async def update_file(file_id: str, body: FileUpdate):
+    res = await db.files.update_one({"id": file_id}, {"$set": {"content": body.content}})
+    if res.matched_count == 0:
+        raise HTTPException(404, "File not found")
+    doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    return FileEntry(**doc)
+
+
+# ---- Memory
+@api.get("/memory", response_model=List[MemoryEntry])
+async def list_memory():
+    docs = await db.memories.find({}, {"_id": 0}).sort("created_at", 1).to_list(500)
+    return [MemoryEntry(**d) for d in docs]
+
+
+@api.post("/memory", response_model=MemoryEntry)
+async def create_memory(body: MemoryCreate):
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(400, "Empty memory")
+    m = MemoryEntry(content=content[:500])
+    await db.memories.insert_one(m.dict())
+    return m
+
+
+@api.patch("/memory/{memory_id}", response_model=MemoryEntry)
+async def update_memory(memory_id: str, body: MemoryUpdate):
+    updates: Dict[str, Any] = {}
+    if body.content is not None and body.content.strip():
+        updates["content"] = body.content.strip()[:500]
+    if body.enabled is not None:
+        updates["enabled"] = body.enabled
+    if not updates:
+        raise HTTPException(400, "Nothing to update")
+    res = await db.memories.update_one({"id": memory_id}, {"$set": updates})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Memory not found")
+    doc = await db.memories.find_one({"id": memory_id}, {"_id": 0})
+    return MemoryEntry(**doc)
+
+
+@api.delete("/memory/{memory_id}")
+async def delete_memory(memory_id: str):
+    await db.memories.delete_one({"id": memory_id})
+    return {"deleted": memory_id}
 
 
 app.include_router(api)

@@ -1,9 +1,21 @@
-import { View, Text, StyleSheet, ScrollView, Pressable } from "react-native";
+import { useCallback, useState } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  Pressable,
+  TextInput,
+  Switch,
+  ActivityIndicator,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 
 import { theme } from "@/src/theme";
+import { api, type MemoryEntry } from "@/src/api";
 import { t, useLocale, type Locale } from "@/src/i18n";
 
 export default function SettingsScreen() {
@@ -57,6 +69,8 @@ export default function SettingsScreen() {
           </View>
         </Section>
 
+        <MemorySection />
+
         <Section title={t("settings.section.about")}>
           <Text style={styles.body}>{t("settings.about.body")}</Text>
         </Section>
@@ -69,6 +83,109 @@ export default function SettingsScreen() {
         </Section>
       </ScrollView>
     </View>
+  );
+}
+
+function MemorySection() {
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    api.listMemory().then(setMemories).catch(() => {});
+  }, []);
+  useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  const add = async () => {
+    const content = draft.trim();
+    if (!content || busy) return;
+    setBusy(true);
+    try {
+      await api.addMemory(content);
+      setDraft("");
+      load();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (e) {
+      console.warn(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggle = async (m: MemoryEntry) => {
+    try {
+      await api.updateMemory(m.id, { enabled: !m.enabled });
+      load();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
+  const remove = async (m: MemoryEntry) => {
+    try {
+      await api.deleteMemory(m.id);
+      load();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
+  return (
+    <Section title={t("settings.section.memory")}>
+      <View style={styles.hintRow}>
+        <Ionicons name="bulb-outline" size={14} color={theme.color.textFaint} />
+        <Text style={styles.hintText}>{t("settings.memory.hint")}</Text>
+      </View>
+      <View style={styles.memoryInputRow}>
+        <TextInput
+          testID="memory-input"
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={t("settings.memory.placeholder")}
+          placeholderTextColor={theme.color.textFaint}
+          style={styles.memoryInput}
+          maxLength={500}
+        />
+        <Pressable
+          testID="memory-add"
+          onPress={add}
+          disabled={busy || !draft.trim()}
+          style={[styles.memoryAddBtn, (busy || !draft.trim()) && { opacity: 0.4 }]}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={styles.memoryAddText}>{t("settings.memory.add")}</Text>
+          )}
+        </Pressable>
+      </View>
+      {memories.length === 0 ? (
+        <Text style={styles.memoryEmpty}>{t("settings.memory.empty")}</Text>
+      ) : (
+        memories.map((m) => (
+          <View key={m.id} style={styles.row}>
+            <View style={styles.rowLeft}>
+              <Switch
+                testID={`memory-toggle-${m.id}`}
+                value={m.enabled}
+                onValueChange={() => toggle(m)}
+                trackColor={{ true: theme.color.brand, false: theme.color.surface4 }}
+                thumbColor="#fff"
+              />
+              <Text
+                style={[styles.memoryText, !m.enabled && { color: theme.color.textFaint }]}
+                numberOfLines={2}
+              >
+                {m.content}
+              </Text>
+            </View>
+            <Pressable testID={`memory-delete-${m.id}`} onPress={() => remove(m)} hitSlop={10}>
+              <Ionicons name="trash-outline" size={18} color={theme.color.textFaint} />
+            </Pressable>
+          </View>
+        ))
+      )}
+    </Section>
   );
 }
 
@@ -193,4 +310,40 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   hintText: { color: theme.color.textFaint, fontSize: theme.type.sm, flex: 1 },
+
+  memoryInputRow: {
+    flexDirection: "row",
+    gap: theme.space.sm,
+    paddingHorizontal: theme.space.md,
+    paddingBottom: theme.space.md,
+    alignItems: "center",
+  },
+  memoryInput: {
+    flex: 1,
+    backgroundColor: theme.color.surface,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.space.md,
+    paddingVertical: 10,
+    color: theme.color.text,
+    fontSize: theme.type.base,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  memoryAddBtn: {
+    backgroundColor: theme.color.brand,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: theme.space.md,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: 60,
+  },
+  memoryAddText: { color: "#fff", fontWeight: "700", fontSize: theme.type.sm },
+  memoryEmpty: {
+    color: theme.color.textFaint,
+    fontSize: theme.type.sm,
+    paddingHorizontal: theme.space.md,
+    paddingBottom: theme.space.md,
+  },
+  memoryText: { color: theme.color.text, fontSize: theme.type.sm, flex: 1, lineHeight: 18 },
 });
