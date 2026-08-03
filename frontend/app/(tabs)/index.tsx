@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,8 @@ import {
   RefreshControl,
   ActivityIndicator,
   ScrollView,
+  TextInput,
+  Modal,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -36,19 +38,51 @@ export default function ChatsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [actionTarget, setActionTarget] = useState<Project | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Project | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setProjects(await api.listProjects());
+      setProjects(await api.listProjects({
+        q: query.trim() || undefined,
+        archived: showArchived,
+      }));
     } catch (e) {
       console.warn(e);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [query, showArchived]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  useEffect(() => {
+    const h = setTimeout(load, 250);
+    return () => clearTimeout(h);
+  }, [load]);
+
+  const toggleArchive = async (p: Project) => {
+    setActionTarget(null);
+    try {
+      await api.updateProject(p.id, { archived: !p.archived });
+      load();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
+  const doDelete = async (p: Project) => {
+    setConfirmDelete(null);
+    try {
+      await api.deleteProject(p.id);
+      load();
+    } catch (e) {
+      console.warn(e);
+    }
+  };
 
   const startProject = async (seed?: string) => {
     if (creating) return;
@@ -77,12 +111,50 @@ export default function ChatsScreen() {
         </View>
       </View>
 
+      <View style={styles.searchRow}>
+        <View style={styles.searchBox}>
+          <Ionicons name="search" size={16} color={theme.color.textFaint} />
+          <TextInput
+            testID="chats-search"
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t("chats.search")}
+            placeholderTextColor={theme.color.textFaint}
+            style={styles.searchInput}
+          />
+          {query.length > 0 && (
+            <Pressable onPress={() => setQuery("")} hitSlop={8}>
+              <Ionicons name="close-circle" size={16} color={theme.color.textFaint} />
+            </Pressable>
+          )}
+        </View>
+        <Pressable
+          testID="chats-archive-toggle"
+          onPress={() => { setShowArchived((v) => !v); setLoading(true); }}
+          style={[styles.archiveToggle, showArchived && styles.archiveToggleActive]}
+        >
+          <Ionicons
+            name="archive-outline"
+            size={16}
+            color={showArchived ? theme.color.brandGlow : theme.color.textDim}
+          />
+        </Pressable>
+      </View>
+
       {loading ? (
         <View style={styles.centered}>
           <ActivityIndicator color={theme.color.brand} />
         </View>
       ) : projects.length === 0 ? (
-        <EmptyState onStart={startProject} creating={creating} />
+        query.trim() || showArchived ? (
+          <View style={styles.centered}>
+            <Text style={styles.noResults}>
+              {showArchived ? t("chats.noArchived") : t("chats.noResults")}
+            </Text>
+          </View>
+        ) : (
+          <EmptyState onStart={startProject} creating={creating} />
+        )
       ) : (
         <FlatList
           data={projects}
@@ -107,6 +179,10 @@ export default function ChatsScreen() {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                 router.push(`/project/${item.id}`);
               }}
+              onLongPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+                setActionTarget(item);
+              }}
               style={({ pressed }) => [
                 styles.card,
                 pressed && { transform: [{ scale: 0.985 }], opacity: 0.9 },
@@ -129,6 +205,73 @@ export default function ChatsScreen() {
           )}
         />
       )}
+
+      <Modal
+        visible={!!actionTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionTarget(null)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setActionTarget(null)}>
+          <View style={styles.actionSheet}>
+            <Text style={styles.actionTitle} numberOfLines={1}>
+              {actionTarget?.title}
+            </Text>
+            <Pressable
+              testID="action-archive"
+              style={styles.actionRow}
+              onPress={() => actionTarget && toggleArchive(actionTarget)}
+            >
+              <Ionicons name="archive-outline" size={18} color={theme.color.text} />
+              <Text style={styles.actionText}>
+                {actionTarget?.archived ? t("chats.unarchive") : t("chats.archive")}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="action-delete"
+              style={styles.actionRow}
+              onPress={() => {
+                setConfirmDelete(actionTarget);
+                setActionTarget(null);
+              }}
+            >
+              <Ionicons name="trash-outline" size={18} color={theme.color.error} />
+              <Text style={[styles.actionText, { color: theme.color.error }]}>
+                {t("common.delete")}
+              </Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={!!confirmDelete}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setConfirmDelete(null)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setConfirmDelete(null)}>
+          <View style={styles.actionSheet}>
+            <Text style={styles.confirmText}>{t("chats.deleteConfirm")}</Text>
+            <View style={styles.confirmRow}>
+              <Pressable
+                testID="confirm-cancel"
+                style={styles.confirmBtn}
+                onPress={() => setConfirmDelete(null)}
+              >
+                <Text style={styles.actionText}>{t("common.cancel")}</Text>
+              </Pressable>
+              <Pressable
+                testID="confirm-delete"
+                style={[styles.confirmBtn, { backgroundColor: theme.color.error }]}
+                onPress={() => confirmDelete && doDelete(confirmDelete)}
+              >
+                <Text style={[styles.actionText, { color: "#fff" }]}>{t("common.delete")}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
 
       <View style={[styles.fabWrap, { bottom: 96, pointerEvents: "box-none" }]}>
         <Pressable
@@ -374,4 +517,96 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(20,20,20,0.6)",
   },
   fabText: { color: theme.color.text, fontWeight: "600", fontSize: theme.type.base },
+
+  searchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.space.sm,
+    paddingHorizontal: theme.space.lg,
+    paddingTop: theme.space.md,
+  },
+  searchBox: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: theme.space.md,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  searchInput: {
+    flex: 1,
+    paddingVertical: 10,
+    color: theme.color.text,
+    fontSize: theme.type.base,
+  },
+  archiveToggle: {
+    width: 40,
+    height: 40,
+    borderRadius: theme.radius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  archiveToggleActive: {
+    backgroundColor: theme.color.brandSoft,
+    borderColor: theme.color.brand,
+  },
+  noResults: { color: theme.color.textDim, fontSize: theme.type.base },
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.space.xl,
+  },
+  actionSheet: {
+    width: "100%",
+    maxWidth: 360,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.borderStrong,
+    padding: theme.space.md,
+    gap: 4,
+  },
+  actionTitle: {
+    color: theme.color.textDim,
+    fontSize: theme.type.sm,
+    fontWeight: "600",
+    paddingHorizontal: theme.space.sm,
+    paddingVertical: theme.space.sm,
+  },
+  actionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: theme.space.sm,
+    paddingVertical: 12,
+    borderRadius: theme.radius.md,
+  },
+  actionText: { color: theme.color.text, fontSize: theme.type.base, fontWeight: "600" },
+  confirmText: {
+    color: theme.color.text,
+    fontSize: theme.type.base,
+    padding: theme.space.sm,
+    lineHeight: 22,
+  },
+  confirmRow: {
+    flexDirection: "row",
+    gap: theme.space.sm,
+    marginTop: theme.space.sm,
+  },
+  confirmBtn: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.surface3,
+  },
 });

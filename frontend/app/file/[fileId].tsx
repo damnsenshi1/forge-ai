@@ -7,6 +7,8 @@ import {
   Pressable,
   ActivityIndicator,
   Platform,
+  TextInput,
+  KeyboardAvoidingView,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -27,6 +29,10 @@ export default function FileViewer() {
   const [file, setFile] = useState<FileEntry | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     if (!fileId) return;
@@ -34,6 +40,30 @@ export default function FileViewer() {
       .then(setFile)
       .catch((e) => setErr(e?.message ?? t("errors.loadFailed")));
   }, [fileId]);
+
+  const startEdit = () => {
+    if (!file) return;
+    setDraft(file.content);
+    setEditing(true);
+    Haptics.selectionAsync().catch(() => {});
+  };
+
+  const save = async () => {
+    if (!file || saving) return;
+    setSaving(true);
+    try {
+      const updated = await api.updateFile(file.id, draft);
+      setFile(updated);
+      setEditing(false);
+      setSaved(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setTimeout(() => setSaved(false), 1600);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const copy = async () => {
     if (!file) return;
@@ -81,6 +111,54 @@ export default function FileViewer() {
           {t("file.lines", { n: lines.length })} · {t("file.chars", { n: file.content.length })}
         </Text>
         <View style={{ flex: 1 }} />
+        {editing ? (
+          <>
+            <Pressable
+              testID="file-cancel-edit"
+              onPress={() => setEditing(false)}
+              style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.85 }]}
+            >
+              <Ionicons name="close" size={14} color={theme.color.text} />
+              <Text style={styles.copyBtnText}>{t("file.cancel")}</Text>
+            </Pressable>
+            <Pressable
+              testID="file-save"
+              onPress={save}
+              disabled={saving}
+              style={({ pressed }) => [
+                styles.copyBtn,
+                { backgroundColor: theme.color.brand, borderColor: theme.color.brand },
+                (pressed || saving) && { opacity: 0.85 },
+              ]}
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Ionicons name="checkmark" size={14} color="#fff" />
+              )}
+              <Text style={[styles.copyBtnText, { color: "#fff" }]}>{t("file.save")}</Text>
+            </Pressable>
+          </>
+        ) : (
+          <Pressable
+            testID="file-edit"
+            onPress={startEdit}
+            style={({ pressed }) => [
+              styles.copyBtn,
+              saved && { backgroundColor: theme.color.success },
+              pressed && { opacity: 0.85 },
+            ]}
+          >
+            <Ionicons
+              name={saved ? "checkmark" : "create-outline"}
+              size={14}
+              color={saved ? "#fff" : theme.color.text}
+            />
+            <Text style={[styles.copyBtnText, saved && { color: "#fff" }]}>
+              {saved ? t("file.saved") : t("file.edit")}
+            </Text>
+          </Pressable>
+        )}
         <Pressable
           testID="file-copy"
           onPress={copy}
@@ -101,25 +179,44 @@ export default function FileViewer() {
         </Pressable>
       </View>
 
-      <ScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{
-          paddingHorizontal: theme.space.md,
-          paddingVertical: theme.space.md,
-          paddingBottom: 60,
-        }}
-      >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View>
-            {lines.map((line, i) => (
-              <View key={i} style={styles.codeRow}>
-                <Text style={styles.gutter}>{String(i + 1).padStart(3, " ")}</Text>
-                <Text style={styles.code}>{line || " "}</Text>
-              </View>
-            ))}
-          </View>
+      {editing ? (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          style={{ flex: 1 }}
+        >
+          <TextInput
+            testID="file-editor"
+            value={draft}
+            onChangeText={setDraft}
+            multiline
+            autoCorrect={false}
+            autoCapitalize="none"
+            spellCheck={false}
+            style={styles.editor}
+            textAlignVertical="top"
+          />
+        </KeyboardAvoidingView>
+      ) : (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{
+            paddingHorizontal: theme.space.md,
+            paddingVertical: theme.space.md,
+            paddingBottom: 60,
+          }}
+        >
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View>
+              {lines.map((line, i) => (
+                <View key={i} style={styles.codeRow}>
+                  <Text style={styles.gutter}>{String(i + 1).padStart(3, " ")}</Text>
+                  <Text style={styles.code}>{line || " "}</Text>
+                </View>
+              ))}
+            </View>
+          </ScrollView>
         </ScrollView>
-      </ScrollView>
+      )}
     </View>
   );
 }
@@ -202,5 +299,14 @@ const styles = StyleSheet.create({
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
     fontSize: 12,
     lineHeight: 18,
+  },
+  editor: {
+    flex: 1,
+    color: theme.color.text,
+    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
+    fontSize: 12,
+    lineHeight: 18,
+    padding: theme.space.md,
+    backgroundColor: theme.color.surface,
   },
 });

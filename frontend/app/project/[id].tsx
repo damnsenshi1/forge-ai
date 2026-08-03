@@ -10,15 +10,25 @@ import {
   KeyboardAvoidingView,
   Platform,
   Image,
+  Modal,
+  FlatList,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
 
 import { theme } from "@/src/theme";
-import { api, type Message, type FileEntry } from "@/src/api";
+import {
+  api,
+  type Message,
+  type FileEntry,
+  type Project,
+  type ModelInfo,
+  type TextAttachment,
+} from "@/src/api";
 import { t, useLocale } from "@/src/i18n";
 
 const LANG_TINT: Record<string, string> = {
@@ -55,6 +65,10 @@ export default function ChatScreen() {
   const [files, setFiles] = useState<Record<string, FileEntry>>({});
   const [input, setInput] = useState("");
   const [pendingImage, setPendingImage] = useState<{ b64: string; mime: string } | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [phase, setPhase] = useState<"generating" | "validating">("generating");
@@ -85,6 +99,21 @@ export default function ChatScreen() {
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
+  useEffect(() => {
+    api.listModels().then((r) => setModels(r.models)).catch(() => {});
+  }, []);
+
+  const setModel = async (key: string) => {
+    if (!id) return;
+    setModelPickerOpen(false);
+    try {
+      setProject(await api.updateProject(id, { model: key }));
+      Haptics.selectionAsync().catch(() => {});
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+
   // Fire seed message once on first render if provided from the chats list.
   useEffect(() => {
     if (seedFiredRef.current) return;
@@ -101,13 +130,15 @@ export default function ChatScreen() {
   const send = async (raw?: string) => {
     if (!id) return;
     const content = (raw ?? input).trim();
-    if ((!content && !pendingImage) || sending) return;
+    if ((!content && !pendingImage && pendingFiles.length === 0) || sending) return;
     setSending(true);
     setPhase("generating");
     setErr(null);
     setInput("");
     const attached = pendingImage;
+    const attachedFiles = pendingFiles;
     setPendingImage(null);
+    setPendingFiles([]);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     // Optimistic user bubble
@@ -126,8 +157,9 @@ export default function ChatScreen() {
     try {
       const { job_id, user_message } = await api.sendMessage(
         id,
-        content || "(görsel eklendi)",
+        content || (attached ? "(görsel eklendi)" : "(dosya eklendi)"),
         attached?.b64,
+        attachedFiles,
       );
       // Swap optimistic with the real user message from the server
       setMessages((prev) => [
@@ -215,6 +247,28 @@ export default function ChatScreen() {
   };
 
 
+  const pickDocument = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["text/*", "application/json", "application/javascript", "application/xml"],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if (!asset?.uri) return;
+      const res = await fetch(asset.uri);
+      const text = await res.text();
+      setPendingFiles((prev) => [
+        ...prev,
+        { name: asset.name ?? "file.txt", content: text.slice(0, 60000) },
+      ]);
+      Haptics.selectionAsync().catch(() => {});
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
+    }
+  };
+
   const deleteProject = async () => {
     if (!id) return;
     await api.deleteProject(id);
@@ -237,10 +291,108 @@ export default function ChatScreen() {
             {project?.title ?? messages[0]?.content?.slice(0, 40) ?? t("chats.new")}
           </Text>
         </View>
+        <Pressable
+          testID="chat-model"
+          onPress={() => setModelPickerOpen(true)}
+          hitSlop={8}
+          style={styles.modelChip}
+        >
+          <Ionicons name="hardware-chip-outline" size={13} color={theme.color.brandGlow} />
+          <Text style={styles.modelChipText} numberOfLines={1}>
+            {models.find((m) => m.key === project?.model)?.label ?? t("chat.model")}
+          </Text>
+        </Pressable>
+        <Pressable
+          testID="chat-files"
+          onPress={() => setFilesOpen(true)}
+          hitSlop={12}
+          style={{ marginRight: theme.space.md }}
+        >
+          <Ionicons name="folder-open-outline" size={20} color={theme.color.textDim} />
+        </Pressable>
         <Pressable onPress={deleteProject} hitSlop={16} testID="chat-delete">
           <Ionicons name="trash-outline" size={20} color={theme.color.textFaint} />
         </Pressable>
       </View>
+
+      <Modal
+        visible={modelPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModelPickerOpen(false)}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={() => setModelPickerOpen(false)}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{t("chat.modelTitle")}</Text>
+            {models.map((m) => {
+              const active = project?.model === m.key;
+              return (
+                <Pressable
+                  key={m.key}
+                  testID={`model-${m.key}`}
+                  onPress={() => setModel(m.key)}
+                  style={[styles.modelRow, active && styles.modelRowActive]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.modelLabel}>{m.label}</Text>
+                    <Text style={styles.modelProvider}>{m.provider}</Text>
+                  </View>
+                  {active && (
+                    <Ionicons name="checkmark-circle" size={20} color={theme.color.brand} />
+                  )}
+                </Pressable>
+              );
+            })}
+          </View>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={filesOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setFilesOpen(false)}
+      >
+        <View style={styles.filesSheetWrap}>
+          <Pressable style={{ flex: 1 }} onPress={() => setFilesOpen(false)} />
+          <View style={[styles.filesSheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.filesSheetHeader}>
+              <Text style={styles.modalTitle}>{t("chat.filesTitle")}</Text>
+              <Pressable onPress={() => setFilesOpen(false)} hitSlop={12}>
+                <Ionicons name="close" size={22} color={theme.color.textDim} />
+              </Pressable>
+            </View>
+            {Object.keys(files).length === 0 ? (
+              <Text style={styles.filesEmpty}>{t("chat.noFiles")}</Text>
+            ) : (
+              <FlatList
+                data={Object.values(files).sort((a, b) => a.path.localeCompare(b.path))}
+                keyExtractor={(f) => f.id}
+                style={{ maxHeight: 420 }}
+                renderItem={({ item: f }) => (
+                  <Pressable
+                    testID={`drawer-file-${f.id}`}
+                    onPress={() => {
+                      setFilesOpen(false);
+                      router.push(`/file/${f.id}`);
+                    }}
+                    style={({ pressed }) => [styles.fileChip, { marginBottom: 6 }, pressed && { opacity: 0.85 }]}
+                  >
+                    <View style={[styles.langDot, { backgroundColor: tint(f.language) }]} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.filePath} numberOfLines={1}>{f.path}</Text>
+                      <Text style={styles.fileMeta}>
+                        {f.language.toUpperCase()} · {lineCount(f.content)}
+                      </Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
+                  </Pressable>
+                )}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
 
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -319,6 +471,21 @@ export default function ChatScreen() {
               </Pressable>
             </View>
           )}
+          {pendingFiles.map((f, i) => (
+            <View key={`${f.name}-${i}`} style={styles.attachedRow}>
+              <Ionicons name="document-text-outline" size={20} color={theme.color.brand} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.attachedLabel} numberOfLines={1}>{f.name}</Text>
+              </View>
+              <Pressable
+                testID={`chat-remove-file-${i}`}
+                onPress={() => setPendingFiles((prev) => prev.filter((_, j) => j !== i))}
+                hitSlop={12}
+              >
+                <Ionicons name="close-circle" size={22} color={theme.color.textFaint} />
+              </Pressable>
+            </View>
+          ))}
           <View style={styles.inputRow}>
             <Pressable
               testID="chat-attach"
@@ -331,6 +498,18 @@ export default function ChatScreen() {
               ]}
             >
               <Ionicons name="image-outline" size={22} color={theme.color.textDim} />
+            </Pressable>
+            <Pressable
+              testID="chat-attach-file"
+              onPress={pickDocument}
+              disabled={sending}
+              style={({ pressed }) => [
+                styles.attachBtn,
+                sending && { opacity: 0.4 },
+                pressed && { transform: [{ scale: 0.94 }] },
+              ]}
+            >
+              <Ionicons name="document-attach-outline" size={22} color={theme.color.textDim} />
             </Pressable>
             <TextInput
               testID="chat-input"
@@ -346,10 +525,10 @@ export default function ChatScreen() {
             <Pressable
               testID="chat-send"
               onPress={() => send()}
-              disabled={sending || (!input.trim() && !pendingImage)}
+              disabled={sending || (!input.trim() && !pendingImage && pendingFiles.length === 0)}
               style={({ pressed }) => [
                 styles.sendBtn,
-                (sending || (!input.trim() && !pendingImage)) && { opacity: 0.4 },
+                (sending || (!input.trim() && !pendingImage && pendingFiles.length === 0)) && { opacity: 0.4 },
                 pressed && { transform: [{ scale: 0.94 }] },
               ]}
             >
@@ -562,5 +741,111 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.brand,
     alignItems: "center",
     justifyContent: "center",
+  },
+  inputRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+    flex: 1,
+  },
+  attachBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  attachedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: theme.space.sm,
+    paddingVertical: 6,
+    marginBottom: 6,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  attachedThumb: { width: 36, height: 36, borderRadius: 6 },
+  attachedLabel: { color: theme.color.textDim, fontSize: theme.type.sm },
+
+  modelChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: theme.radius.pill,
+    backgroundColor: theme.color.brandSoft,
+    marginRight: theme.space.md,
+    maxWidth: 130,
+  },
+  modelChipText: {
+    color: theme.color.brandGlow,
+    fontSize: 10,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.space.xl,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 360,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.color.surface2,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.borderStrong,
+    padding: theme.space.md,
+    gap: 6,
+  },
+  modalTitle: {
+    color: theme.color.text,
+    fontSize: theme.type.lg,
+    fontWeight: "700",
+    marginBottom: theme.space.sm,
+  },
+  modelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: theme.space.md,
+    paddingVertical: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.color.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.border,
+  },
+  modelRowActive: {
+    borderColor: theme.color.brand,
+    backgroundColor: theme.color.brandSoft,
+  },
+  modelLabel: { color: theme.color.text, fontSize: theme.type.base, fontWeight: "600" },
+  modelProvider: { color: theme.color.textFaint, fontSize: 11, marginTop: 2 },
+
+  filesSheetWrap: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)" },
+  filesSheet: {
+    backgroundColor: theme.color.surface2,
+    borderTopLeftRadius: theme.radius.lg,
+    borderTopRightRadius: theme.radius.lg,
+    padding: theme.space.lg,
+  },
+  filesSheetHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  filesEmpty: {
+    color: theme.color.textDim,
+    fontSize: theme.type.base,
+    paddingVertical: theme.space.lg,
   },
 });
