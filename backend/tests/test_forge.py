@@ -1,0 +1,252 @@
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from mongomock_motor import AsyncMongoMockClient
+
+import auth
+import llm
+import server
+from protocol import clean_path, extract_files, visible_text
+
+SITE = """Tek sayfalık site yazdım.
+
+===FILE: index.html===
+```html
+<h1>Merhaba</h1>
+```
+===END FILE===
+
+===FILE: README.md===
+```markdown
+Çalıştır:
+```bash
+open index.html
+```
+Bitti.
+```
+===END FILE===
+
+## Sonraki adımlar
+Aç ve bak."""
+
+
+def sse(text):
+    chunks = [text[i:i + 40] for i in range(0, len(text), 40)]
+    return "".join(f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+
+@pytest.fixture
+def forge(monkeypatch):
+    """Sahte veritabanı ve sahte yapay zekâ ile sunucu. ai.replies sırayla döner."""
+    monkeypatch.setattr(server, "db", AsyncMongoMockClient()["t"])
+    for k, v in {"ALLOWED_EMAILS": "a@x.com, b@x.com", "SIGNUP_CODE": "kod1", "GEMINI_API_KEY": "g", "OPENROUTER_API_KEY": "o",
+                 "ANTHROPIC_API_KEY": "p", "ALLOW_PAID": "0", "DAILY_LIMIT": "100"}.items():
+        monkeypatch.setenv(k, v)
+    auth._FAILS.clear()
+    server.JOBS.clear()
+
+    class Ai:
+        replies = []
+        requests = []
+
+    ai = Ai()
+    ai.replies, ai.requests = [], []
+
+    def handler(req):
+        ai.requests.append((str(req.url), json.loads(req.content)))
+        r = ai.replies.pop(0) if ai.replies else "tamam"
+        return httpx.Response(r, text="hata") if isinstance(r, int) else httpx.Response(200, text=sse(r))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(handler)))
+
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr(llm.asyncio, "sleep", nosleep)
+    with TestClient(server.app) as c:
+        c.ai = ai
+        yield c
+
+
+def signup(c, email="a@x.com"):
+    r = c.post("/api/auth/register", json={"email": email, "password": "sifre1234", "code": "kod1"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def ask(c, h, pid, text, **extra):
+    r = c.post(f"/api/projects/{pid}/messages", json={"content": text, **extra}, headers=h)
+    assert r.status_code == 200, r.text
+    for _ in range(200):
+        job = c.get(f"/api/jobs/{r.json()['job_id']}", headers=h).json()
+        if job["status"] != "pending":
+            return job
+        time.sleep(.01)
+    raise AssertionError("iş bitmedi")
+
+
+def new_project(c, h):
+    return c.post("/api/projects", json={}, headers=h).json()["id"]
+
+
+# ---- giriş
+def test_everything_needs_login(forge):
+    for method, path in [("get", "/api/projects"), ("get", "/api/models"), ("get", "/api/memory"), ("get", "/api/me"),
+                         ("get", "/api/files/x"), ("get", "/api/jobs/x"), ("delete", "/api/projects/x"), ("post", "/api/projects")]:
+        kw = {"json": {}} if method == "post" else {}
+        assert getattr(forge, method)(path, **kw).status_code == 401, path
+    assert forge.get("/").status_code == 200
+
+
+def test_signup_is_closed_to_strangers(forge, monkeypatch):
+    post = lambda **k: forge.post("/api/auth/register", json={"email": "a@x.com", "password": "sifre1234", "code": "kod1", **k}).status_code
+    assert post(email="yabanci@x.com") == 403
+    assert post(code="yanlis") == 403
+    assert post(password="kisa") == 400
+    monkeypatch.setenv("SIGNUP_CODE", "")
+    assert post(code="") == 403
+    monkeypatch.setenv("SIGNUP_CODE", "kod1")
+    assert post() == 200
+    assert post() == 409
+
+
+def test_login_logout_and_throttle(forge):
+    h = signup(forge)
+    assert forge.get("/api/me", headers=h).json()["email"] == "a@x.com"
+    assert forge.post("/api/auth/login", json={"email": "A@x.com ", "password": "sifre1234"}).status_code == 200
+    forge.post("/api/auth/logout", headers=h)
+    assert forge.get("/api/me", headers=h).status_code == 401
+    codes = [forge.post("/api/auth/login", json={"email": "a@x.com", "password": "yanlis"}).status_code for _ in range(9)]
+    assert codes[:8] == [401] * 8 and codes[8] == 429
+
+
+def test_users_cannot_touch_each_other(forge):
+    a, b = signup(forge), signup(forge, "b@x.com")
+    pid = new_project(forge, a)
+    forge.ai.replies = [SITE]
+    job = ask(forge, a, pid, "site yap")
+    fid = job["result"]["files"][0]["id"]
+    forge.post("/api/memory", json={"content": "gizli"}, headers=a)
+    assert forge.get("/api/projects", headers=b).json() == []
+    assert forge.get("/api/memory", headers=b).json() == []
+    for path in (f"/api/projects/{pid}", f"/api/projects/{pid}/messages", f"/api/projects/{pid}/files", f"/api/files/{fid}", f"/api/jobs/{job['id']}"):
+        assert forge.get(path, headers=b).status_code == 404, path
+    assert forge.put(f"/api/files/{fid}", json={"content": "x"}, headers=b).status_code == 404
+    assert forge.delete(f"/api/projects/{pid}", headers=b).status_code == 404
+    assert len(forge.get(f"/api/projects/{pid}/files", headers=a).json()) == 2
+
+
+# ---- üretim
+def test_build_and_followup_sees_current_code(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.ai.replies = [SITE, "===FILE: index.html===\n```html\n<h1>Yeni</h1>\n```\n===END FILE===\n===DELETE: README.md==="]
+    job = ask(forge, h, pid, "site yap")
+    files = {f["path"]: f for f in job["result"]["files"]}
+    assert files["README.md"]["content"].endswith("Bitti.\n") and "open index.html" in files["README.md"]["content"]
+    assert "===" not in job["result"]["assistant_message"]["content"]
+    assert len(forge.ai.requests) == 1  # temiz kodda ikinci istek yok
+
+    forge.put(f"/api/files/{files['index.html']['id']}", json={"content": "<h1>Elle düzenledim</h1>"}, headers=h)
+    ask(forge, h, pid, "başlığı değiştir")
+    sent = forge.ai.requests[1][1]["messages"]
+    assert "Elle düzenledim" in sent[-1]["content"]      # güncel kod gidiyor
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    now = forge.get(f"/api/projects/{pid}/files", headers=h).json()
+    assert [(f["path"], f["content"]) for f in now] == [("index.html", "<h1>Yeni</h1>\n")]
+    p = forge.get(f"/api/projects/{pid}", headers=h).json()
+    assert (p["title"], p["message_count"], p["file_count"]) == ("site yap", 4, 1)
+
+
+def test_broken_python_is_repaired(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    f = "===FILE: a.py===\n```python\n{}\n```\n===END FILE==="
+    forge.ai.replies = [f.format("def x(:"), f.format("def x():\n    return 1")]
+    job = ask(forge, h, pid, "yaz")
+    assert "return 1" in job["result"]["files"][0]["content"] and "⚠️" not in job["result"]["assistant_message"]["content"]
+    forge.ai.replies = [f.format("def x(:"), f.format("def y(:")]
+    assert "⚠️" in ask(forge, h, pid, "yaz")["result"]["assistant_message"]["content"]
+
+
+def test_quota_falls_back_to_free_models_only(forge, monkeypatch):
+    monkeypatch.setenv("ALLOW_PAID", "1")
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.ai.replies = [429, 429, "yedekten geldi"]
+    job = ask(forge, h, pid, "selam")
+    assert job["result"]["assistant_message"]["content"] == "yedekten geldi"
+    assert job["result"]["assistant_message"]["model"] == "GLM 5.3"
+    forge.ai.requests.clear()
+    forge.ai.replies = [429] * 20
+    job = ask(forge, h, pid, "selam")
+    assert job["status"] == "error" and "doldu" in job["error"]
+    assert not any("anthropic" in url for url, _ in forge.ai.requests)
+
+
+def test_paid_models_hidden_by_default(forge):
+    h = signup(forge)
+    assert all(m["free"] for m in forge.get("/api/models", headers=h).json()["models"])
+    assert forge.post("/api/projects", json={"model": "claude-opus"}, headers=h).status_code == 400
+
+
+def test_bad_key_and_missing_key_messages(forge, monkeypatch):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.ai.replies = [401] * 10
+    assert "anahtarı geçersiz" in ask(forge, h, pid, "selam")["error"]
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    assert "GEMINI_API_KEY" in ask(forge, h, pid, "selam")["error"]
+
+
+def test_image_goes_to_vision_model(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    ask(forge, h, pid, "bu ne", image_base64="aGVsbG8=")
+    url, body = forge.ai.requests[0]
+    assert "googleapis" in url and body["messages"][-1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    r = forge.post(f"/api/projects/{pid}/messages", json={"content": "x", "image_base64": "data:text/html;base64,AAAA"}, headers=h)
+    assert r.status_code == 400
+
+
+def test_daily_limit(forge, monkeypatch):
+    monkeypatch.setenv("DAILY_LIMIT", "2")
+    h = signup(forge)
+    pid = new_project(forge, h)
+    ask(forge, h, pid, "1")
+    ask(forge, h, pid, "2")
+    assert forge.post(f"/api/projects/{pid}/messages", json={"content": "3"}, headers=h).status_code == 429
+    assert forge.get("/api/me", headers=h).json()["used_today"] == 2
+    assert forge.get(f"/api/projects/{pid}/job", headers=h).json()["job_id"] is None
+
+
+def test_attachments_and_memory_reach_the_model(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.post("/api/memory", json={"content": "Flutter severim"}, headers=h)
+    ask(forge, h, pid, "incele", attachments=[{"name": "not.txt", "content": "ek içeriği"}])
+    ask(forge, h, pid, "devam")
+    m = forge.ai.requests[1][1]["messages"]
+    assert "Flutter severim" in m[0]["content"] and "ek içeriği" in m[1]["content"]
+    assert "ek içeriği" not in forge.get(f"/api/projects/{pid}/messages", headers=h).text
+
+
+# ---- ayrıştırma
+def test_paths_stay_inside_project():
+    assert clean_path("/a/./b.py") == "a/b.py"
+    assert clean_path("../../etc/passwd") is None
+    assert clean_path("C:\\x") is None
+
+
+def test_missing_end_marker_and_cut_file():
+    text, files, broken = extract_files("Selam\n===FILE: a.js===\n```js\nlet a=1\n```\nSon söz\n===FILE: b.js===\n```js\nlet b=")
+    assert files == [{"path": "a.js", "language": "js", "content": "let a=1\n"}]
+    assert broken == ["b.js"] and "Son söz" in text
+
+
+def test_stream_text_hides_code():
+    assert visible_text("Plan\n===FILE: a.js===\n```js\nlet") == ("Plan", ["a.js"])

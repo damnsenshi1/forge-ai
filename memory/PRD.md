@@ -1,5 +1,7 @@
 # Forge — Conversation-first AI Software Engineer (Mobile)
 
+> Not: Bu belge ilk sürümün planıdır (Ağustos 2026). Güncel durum için README.md.
+
 ## Vision
 A mobile-first AI software engineer that builds software through conversation. Users describe what they want in plain language ("Build a CRM", "Create a REST API", "Fix this bug", "Add authentication") — the AI understands, plans, and immediately generates a complete file tree. Every conversation is a project that can keep evolving.
 

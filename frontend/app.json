@@ -1,18 +1,18 @@
 {
   "expo": {
-    "name": "frontend",
-    "slug": "frontend",
-    "version": "1.0.0",
+    "name": "Forge",
+    "slug": "forge-ai",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
-    "userInterfaceStyle": "automatic",
+    "scheme": "forge",
+    "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.autonomousbuilder.nhrnk5",
+      "bundleIdentifier": "com.senshilabs.forge",
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Share screenshots and mockups with Forge AI"
+        "NSPhotoLibraryUsageDescription": "Ekran görüntüsü ve tasarımlarını Forge ile paylaşmak için"
       }
     },
     "android": {
@@ -21,10 +21,8 @@
         "backgroundColor": "#000000"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.autonomousbuilder.nhrnk5",
-      "permissions": [
-        "android.permission.READ_MEDIA_IMAGES"
-      ]
+      "package": "com.senshilabs.forge",
+      "versionCode": 1
     },
     "web": {
       "bundler": "metro",

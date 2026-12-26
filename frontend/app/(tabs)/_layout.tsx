@@ -3,12 +3,15 @@ import { Ionicons } from "@expo/vector-icons";
 import { BlurView } from "expo-blur";
 import { StyleSheet, View, Platform } from "react-native";
 import * as Haptics from "expo-haptics";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { theme } from "@/src/theme";
 import { t, useLocale } from "@/src/i18n";
 
 export default function TabsLayout() {
   useLocale();
+  const insets = useSafeAreaInsets();
+  const bottom = Math.max(insets.bottom, 10);
   return (
     <Tabs
       screenOptions={{
@@ -24,9 +27,9 @@ export default function TabsLayout() {
           backgroundColor:
             Platform.OS === "ios" ? "transparent" : "rgba(10,10,10,0.94)",
           elevation: 0,
-          height: 78,
-          paddingTop: 8,
-          paddingBottom: 20,
+          height: 60 + bottom,
+          paddingTop: 6,
+          paddingBottom: bottom,
         },
         tabBarBackground: () =>
           Platform.OS === "ios" ? (

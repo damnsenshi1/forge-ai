@@ -1,6 +1,5 @@
 /**
- * Cofounder OS — Design tokens.
- * Sourced from /app/design_guidelines.json. Do not diverge.
+ * Forge tasarım değerleri (bkz. design_guidelines.json).
  */
 export const theme = {
   color: {

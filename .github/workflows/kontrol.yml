@@ -1,0 +1,26 @@
+name: Kontrol
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  sunucu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -r backend/requirements-dev.txt
+      - run: cd backend && python -m pytest -q
+  uygulama:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: yarn, cache-dependency-path: frontend/yarn.lock }
+      - run: yarn install --frozen-lockfile
+      - run: yarn typecheck
+      - run: yarn lint
+      - run: npx expo install --check
