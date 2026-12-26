@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 SESSION_DAYS = 90
 _FAILS: dict[str, list[float]] = {}
@@ -64,29 +65,26 @@ async def _open_session(db, user_id: str) -> str:
     return token
 
 
-async def register(db, email: str, password: str, code: str) -> tuple[str, dict]:
-    email = norm_email(email)
-    _throttle(f"kod:{email}")
-    allowed = {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
-    expected = os.environ.get("SIGNUP_CODE", "").strip()
-    # Kod ya da izin listesi girilmemişse kayıt kapalıdır (açık kapı bırakılmaz).
-    if not expected or email not in allowed or not hmac.compare_digest(code.strip().encode(), expected.encode()):
-        _failed(f"kod:{email}")
-        raise HTTPException(403, "Bu e-posta ya da kayıt kodu ile hesap açılamıyor.")
-    if len(password) < 8:
-        raise HTTPException(400, "Şifre en az 8 karakter olmalı.")
-    if await db.users.find_one({"email": email}):
-        raise HTTPException(409, "Bu e-posta ile hesap zaten var. Giriş yap.")
-    user = {"id": str(uuid.uuid4()), "email": email, "password": hash_password(password),
-            "created_at": datetime.now(timezone.utc).isoformat()}
-    await db.users.insert_one(dict(user))
-    return await _open_session(db, user["id"]), user
+def allowed_emails() -> set[str]:
+    return {e.strip().lower() for e in os.environ.get("ALLOWED_EMAILS", "").split(",") if e.strip()}
 
 
-async def login(db, email: str, password: str) -> tuple[str, dict]:
+async def enter(db, email: str, password: str) -> tuple[str, dict]:
+    """Tek adım giriş: hesap varsa şifre denetlenir; yoksa ve e-posta izin
+    listesindeyse hesap bu şifreyle açılır. Listede olmayan hesap açamaz."""
     email = norm_email(email)
     _throttle(email)
     user = await db.users.find_one({"email": email})
+    if user is None and email in allowed_emails():
+        if len(password) < 8:
+            raise HTTPException(400, "İlk girişinde bu şifre senin olacak: en az 8 karakter yaz.")
+        user = {"id": str(uuid.uuid4()), "email": email, "password": hash_password(password),
+                "created_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            await db.users.insert_one(dict(user))
+        except DuplicateKeyError:  # aynı anda iki istek: ilk açan kazanır
+            raise HTTPException(409, "Tekrar dene.") from None
+        return await _open_session(db, user["id"]), user
     ok = check_password(password, user["password"] if user else _DUMMY)
     if not user or not ok:
         _failed(email)

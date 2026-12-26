@@ -11,9 +11,9 @@ Konuşarak yazılım yazdıran telefon uygulaması. Ne istediğini yazarsın, Fo
 1. **Veritabanı:** MongoDB Atlas'ta ücretsiz (M0) küme aç, bağlantı adresini al. Ağ erişimine `0.0.0.0/0` ekle (Render'ın ücretsiz planında sabit adres yok; güçlü bir veritabanı şifresi kullan).
 2. **Yapay zekâ:** aistudio.google.com adresinden ücretsiz Gemini anahtarı al. İstersen yedek olarak openrouter.ai anahtarı ekle.
 3. **Sunucu:** Render'da New > Blueprint ile bu repoyu seç. `backend/.env.example` içindeki değerleri panelde doldur.
-4. **Uygulama:** Releases sayfasındaki APK'yı kur, sunucu adresini gir, kayıt kodunla hesap aç.
+4. **Uygulama:** Releases sayfasındaki APK'yı kur, e-posta ve şifrenle gir. İlk girişte yazdığın şifre hesabının şifresi olur.
 
-Kayıt yalnız `ALLOWED_EMAILS` listesindeki adreslere ve `SIGNUP_CODE` ile açıktır. Ücretli modeller `ALLOW_PAID=1` yapılmadıkça hiç kullanılmaz.
+Yalnız `ALLOWED_EMAILS` listesindeki adresler hesap açabilir. Ücretli modeller `ALLOW_PAID=1` yapılmadıkça hiç kullanılmaz.
 
 Ücretsiz Gemini katmanında yazılanlar Google tarafından ürün geliştirmede kullanılabilir: şifre, anahtar ve müşteri bilgisi yazma.
 

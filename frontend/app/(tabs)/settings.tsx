@@ -17,13 +17,12 @@ import Constants from "expo-constants";
 
 import { theme } from "@/src/theme";
 import { api, type Me, type MemoryEntry, type ModelInfo } from "@/src/api";
-import { session, useSession } from "@/src/session";
+import { session } from "@/src/session";
 import { t, useLocale, type Locale } from "@/src/i18n";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const [locale, setLocale] = useLocale();
-  const { server } = useSession();
   const [me, setMe] = useState<Me | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
 
@@ -47,7 +46,6 @@ export default function SettingsScreen() {
         <Section title={t("settings.section.account")}>
           <Row icon="person-outline" label={t("settings.row.email")} value={me?.email ?? "…"} />
           <Row icon="flash-outline" label={t("settings.row.usage")} value={me ? `${me.used_today} / ${me.daily_limit}` : "…"} />
-          <Row icon="server-outline" label={t("settings.row.server")} value={server.replace(/^https?:\/\//, "")} />
           <Row icon="pulse-outline" label={t("settings.row.version")} value={Constants.expoConfig?.version ?? ""} />
           <Pressable testID="logout" onPress={logout} style={styles.row}>
             <View style={styles.rowLeft}>

@@ -1,6 +1,6 @@
 /** Forge sunucu istemcisi. Bütün yollar /api altında ve giriş ister. */
 import { t } from "@/src/i18n";
-import { session } from "@/src/session";
+import { SERVER, session } from "@/src/session";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -9,14 +9,13 @@ export class ApiError extends Error {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const { server, token } = session.get();
-  if (!server) throw new ApiError(t("errors.noServer"), 0);
+  const { token } = session.get();
   const abort = new AbortController();
   // Ücretsiz sunucu uykudan yaklaşık bir dakikada uyanır.
   const timer = setTimeout(() => abort.abort(), 90_000);
   let res: Response;
   try {
-    res = await fetch(`${server}/api${path}`, {
+    res = await fetch(`${SERVER}/api${path}`, {
       ...init,
       signal: abort.signal,
       headers: {
@@ -125,8 +124,6 @@ export interface JobStatus {
 export const api = {
   login: (email: string, password: string) =>
     req<{ token: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  register: (email: string, password: string, code: string) =>
-    req<{ token: string }>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, code }) }),
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<Me>('/me'),
 

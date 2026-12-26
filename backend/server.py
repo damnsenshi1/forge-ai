@@ -29,7 +29,7 @@ from protocol import clean_path, extract_files, local_check, visible_text
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -93,7 +93,6 @@ User = Depends(current_user)
 class Credentials(BaseModel):
     email: str
     password: str = Field(max_length=200)
-    code: str = Field("", max_length=200)
 
 
 class Project(BaseModel):
@@ -421,15 +420,9 @@ async def health():
     return {"service": "Forge", "status": "ok", "version": VERSION}
 
 
-@api.post("/auth/register")
-async def register(body: Credentials):
-    token, user = await auth.register(db, body.email, body.password, body.code)
-    return {"token": token, "email": user["email"]}
-
-
 @api.post("/auth/login")
 async def login(body: Credentials):
-    token, user = await auth.login(db, body.email, body.password)
+    token, user = await auth.enter(db, body.email, body.password)
     return {"token": token, "email": user["email"]}
 
 

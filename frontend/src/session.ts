@@ -1,14 +1,16 @@
-/** Oturum: sunucu adresi + giriş anahtarı. Anahtar telefonun güvenli kasasında. */
+/** Oturum: giriş anahtarı telefonun güvenli kasasında saklanır. */
 import { useSyncExternalStore } from "react";
 
 import { storage } from "@/src/utils/storage";
 
 const TOKEN = "forge_token";
-const SERVER = "forge_server";
 
-type Session = { ready: boolean; token: string | null; server: string };
+/** Sunucu adresi uygulamanın içindedir; kullanıcıya sorulmaz. */
+export const SERVER = (process.env.EXPO_PUBLIC_BACKEND_URL || "https://forge-ai-j87y.onrender.com").replace(/\/+$/, "");
 
-let state: Session = { ready: false, token: null, server: cleanServer(process.env.EXPO_PUBLIC_BACKEND_URL ?? "") };
+type Session = { ready: boolean; token: string | null };
+
+let state: Session = { ready: false, token: null };
 const listeners = new Set<() => void>();
 
 function set(next: Partial<Session>) {
@@ -16,25 +18,11 @@ function set(next: Partial<Session>) {
   listeners.forEach((l) => l());
 }
 
-export function cleanServer(raw: string): string {
-  let s = raw.trim().replace(/\/+$/, "").replace(/\/api$/, "");
-  if (s && !/^https?:\/\//i.test(s)) s = `https://${s}`;
-  return s;
-}
-
 export const session = {
   get: () => state,
   async restore() {
-    const [token, server] = await Promise.all([
-      storage.secureGet(TOKEN, null),
-      storage.getItem(SERVER, null),
-    ]);
-    set({ ready: true, token: token || null, server: server || state.server });
-  },
-  async setServer(raw: string) {
-    const server = cleanServer(raw);
-    set({ server });
-    await storage.setItem(SERVER, server);
+    const token = await storage.secureGet(TOKEN, null);
+    set({ ready: true, token: token || null });
   },
   async signIn(token: string) {
     await storage.secureSet(TOKEN, token);

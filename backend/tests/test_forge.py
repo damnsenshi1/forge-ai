@@ -44,7 +44,7 @@ def sse(text, gemini=False):
 def forge(monkeypatch):
     """Sahte veritabanı ve sahte yapay zekâ ile sunucu. ai.replies sırayla döner."""
     monkeypatch.setattr(server, "db", AsyncMongoMockClient()["t"])
-    for k, v in {"ALLOWED_EMAILS": "a@x.com, b@x.com", "SIGNUP_CODE": "kod1", "GEMINI_API_KEY": "g", "OPENROUTER_API_KEY": "o",
+    for k, v in {"ALLOWED_EMAILS": "a@x.com, b@x.com", "GEMINI_API_KEY": "g", "OPENROUTER_API_KEY": "o",
                  "ANTHROPIC_API_KEY": "p", "ALLOW_PAID": "0", "DAILY_LIMIT": "100"}.items():
         monkeypatch.setenv(k, v)
     auth._FAILS.clear()
@@ -82,7 +82,7 @@ def forge(monkeypatch):
 
 
 def signup(c, email="a@x.com"):
-    r = c.post("/api/auth/register", json={"email": email, "password": "sifre1234", "code": "kod1"})
+    r = c.post("/api/auth/login", json={"email": email, "password": "sifre1234"})
     assert r.status_code == 200, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
@@ -111,16 +111,13 @@ def test_everything_needs_login(forge):
     assert forge.get("/").status_code == 200
 
 
-def test_signup_is_closed_to_strangers(forge, monkeypatch):
-    post = lambda **k: forge.post("/api/auth/register", json={"email": "a@x.com", "password": "sifre1234", "code": "kod1", **k}).status_code
-    assert post(email="yabanci@x.com") == 403
-    assert post(code="yanlis") == 403
-    assert post(password="kisa") == 400
-    monkeypatch.setenv("SIGNUP_CODE", "")
-    assert post(code="") == 403
-    monkeypatch.setenv("SIGNUP_CODE", "kod1")
-    assert post() == 200
-    assert post() == 409
+def test_only_listed_emails_get_an_account(forge):
+    post = lambda email, password: forge.post("/api/auth/login", json={"email": email, "password": password})
+    assert post("yabanci@x.com", "sifre1234").status_code == 401
+    assert post("a@x.com", "kisa").status_code == 400
+    assert post("a@x.com", "sifre1234").status_code == 200      # ilk giriş hesabı açar
+    assert post("a@x.com", "baskasifre").status_code == 401     # sonrası yalnız o şifreyle
+    assert post("a@x.com", "sifre1234").status_code == 200
 
 
 def test_login_logout_and_throttle(forge):
