@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
   type TextInputProps,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -56,7 +56,7 @@ export default function LoginScreen() {
         contentContainerStyle={[styles.page, { paddingTop: insets.top + 32, paddingBottom: insets.bottom + 24 }]}
       >
         <View style={styles.form}>
-          <Text style={styles.brand}>FORGE</Text>
+          <Image source={require("../assets/images/logo.png")} style={styles.logo} resizeMode="contain" accessibilityLabel="Forge AI" />
           <Text style={styles.title}>{signup ? t("login.signupTitle") : t("login.title")}</Text>
 
           <Field label={t("login.email")} testID="login-email" value={email} onChangeText={setEmail}
@@ -115,7 +115,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
   page: { flexGrow: 1, justifyContent: "center", alignItems: "center", paddingHorizontal: theme.space.xl },
   form: { width: "100%", maxWidth: 400, gap: theme.space.lg },
-  brand: { color: theme.color.brand, letterSpacing: 4, fontSize: 13, fontWeight: "800" },
+  logo: { width: 240, height: 68, marginLeft: -4, marginBottom: 12 },
   title: { color: theme.color.text, fontSize: 28, fontWeight: "700", letterSpacing: -0.5, marginTop: -8, marginBottom: 8 },
   label: { color: theme.color.textDim, fontSize: 13, fontWeight: "600" },
   input: {
