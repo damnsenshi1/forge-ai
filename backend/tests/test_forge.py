@@ -33,8 +33,10 @@ Bitti.
 Aç ve bak."""
 
 
-def sse(text):
+def sse(text, gemini=False):
     chunks = [text[i:i + 40] for i in range(0, len(text), 40)]
+    if gemini:
+        return "".join(f"data: {json.dumps({'candidates': [{'content': {'parts': [{'text': c}]}}]})}\r\n\r\n" for c in chunks)
     return "".join(f"data: {json.dumps({'choices': [{'delta': {'content': c}}]})}\n\n" for c in chunks) + "data: [DONE]\n\n"
 
 
@@ -56,9 +58,17 @@ def forge(monkeypatch):
     ai.replies, ai.requests = [], []
 
     def handler(req):
-        ai.requests.append((str(req.url), json.loads(req.content)))
+        gemini = "googleapis" in str(req.url)
+        assert (req.headers.get("x-goog-api-key") == "g") == gemini and ("authorization" in req.headers) != gemini
+        body = json.loads(req.content)
+        if gemini:  # testler tek biçimle baksın
+            assert "model" not in body and req.url.params["alt"] == "sse"
+            text = lambda ps: "".join(p.get("text", "") for p in ps)
+            body["messages"] = [{"role": "system", "content": text(body["system_instruction"]["parts"])}] + [
+                {"role": {"model": "assistant"}.get(c["role"], c["role"]), "content": text(c["parts"]), "parts": c["parts"]} for c in body["contents"]]
+        ai.requests.append((str(req.url), body))
         r = ai.replies.pop(0) if ai.replies else "tamam"
-        return httpx.Response(r, text="hata") if isinstance(r, int) else httpx.Response(200, text=sse(r))
+        return httpx.Response(r, text="hata") if isinstance(r, int) else httpx.Response(200, text=sse(r, gemini))
 
     real = httpx.AsyncClient
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(handler)))
@@ -208,7 +218,7 @@ def test_image_goes_to_vision_model(forge):
     pid = new_project(forge, h)
     ask(forge, h, pid, "bu ne", image_base64="aGVsbG8=")
     url, body = forge.ai.requests[0]
-    assert "googleapis" in url and body["messages"][-1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert "googleapis" in url and body["messages"][-1]["parts"][1]["inline_data"] == {"mime_type": "image/jpeg", "data": "aGVsbG8="}
     r = forge.post(f"/api/projects/{pid}/messages", json={"content": "x", "image_base64": "data:text/html;base64,AAAA"}, headers=h)
     assert r.status_code == 400
 

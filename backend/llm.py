@@ -1,7 +1,7 @@
 """Yapay zekâ katmanı.
 
-Bütün sağlayıcılar OpenAI uyumlu aynı uçla konuşur; yeni model eklemek tek
-satırdır. Ücretsiz bir modelin kotası dolarsa sıradaki ücretsiz modele geçilir.
+Gemini kendi ucuyla (x-goog-api-key), diğerleri OpenAI uyumlu uçla konuşur; yeni
+model eklemek tek satırdır. Ücretsiz bir modelin kotası dolarsa sıradaki ücretsiz modele geçilir.
 Ücretli modele kendiliğinden ASLA geçilmez.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ class Model:
 
 
 PROVIDERS = {
-    "gemini": Provider("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    "gemini": Provider("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY"),
     "openrouter": Provider("OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
     "anthropic": Provider("Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
 }
@@ -81,15 +81,58 @@ def _chain(key: str | None, needs_vision: bool) -> list[Model]:
     return chosen + [m for m in usable if m.free and m.key != key]
 
 
-async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict]) -> AsyncIterator[str]:
+def _gemini_body(messages: list[dict]) -> dict:
+    """OpenAI biçimindeki sohbeti Gemini'nin kendi biçimine çevirir."""
+    contents: list[dict] = []
+    system = []
+    for msg in messages:
+        raw = msg["content"]
+        parts = []
+        for part in raw if isinstance(raw, list) else [{"type": "text", "text": raw}]:
+            if part["type"] == "text":
+                parts.append({"text": part["text"]})
+            else:
+                head, data = part["image_url"]["url"].split(",", 1)
+                parts.append({"inline_data": {"mime_type": head[5:].split(";")[0], "data": data}})
+        if msg["role"] == "system":
+            system += parts
+            continue
+        role = "model" if msg["role"] == "assistant" else "user"
+        # Aynı taraf art arda gelirse (yarım kalan cevap) tek tur yapılır.
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"] += parts
+        else:
+            contents.append({"role": role, "parts": parts})
+    return {"contents": contents, "system_instruction": {"parts": system}}
+
+
+def _pieces(event: dict) -> tuple[str, str | None]:
+    """Akış olayından (metin, bitiş nedeni); iki biçimi de okur."""
+    text, finished = "", None
+    for c in event.get("candidates") or []:
+        finished = c.get("finishReason") or finished
+        text += "".join(p.get("text", "") for p in (c.get("content") or {}).get("parts") or [] if not p.get("thought"))
+    for c in event.get("choices") or []:
+        finished = c.get("finish_reason") or finished
+        text += (c.get("delta") or {}).get("content") or ""
+    return text, finished
+
+
+def _request(m: Model, messages: list[dict]) -> dict:
+    base = PROVIDERS[m.provider].base
+    if m.provider == "gemini":
+        # Yeni "AQ." anahtarları Bearer olarak reddedilebiliyor; belgelenen başlık bu.
+        return {"url": f"{base}/models/{m.model}:streamGenerateContent?alt=sse", "json": _gemini_body(messages),
+                "headers": {"x-goog-api-key": _key(m)}}
     body = {"model": m.model, "messages": messages, "stream": True}
     if m.provider == "anthropic":
         body["max_tokens"] = 32000
+    return {"url": f"{base}/chat/completions", "json": body, "headers": {"Authorization": f"Bearer {_key(m)}"}}
+
+
+async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict]) -> AsyncIterator[str]:
     finished = None
-    async with client.stream(
-        "POST", f"{PROVIDERS[m.provider].base}/chat/completions", json=body,
-        headers={"Authorization": f"Bearer {_key(m)}"},
-    ) as r:
+    async with client.stream("POST", **_request(m, messages)) as r:
         if r.status_code != 200:
             detail = (await r.aread())[:400].decode("utf-8", "replace")
             log.warning("model %s -> %s: %s", m.model, r.status_code, detail)
@@ -107,12 +150,11 @@ async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict])
             if event.get("error"):
                 log.warning("model %s akış hatası: %s", m.model, str(event["error"])[:400])
                 raise _Try("stream")
-            for choice in event.get("choices") or []:
-                finished = choice.get("finish_reason") or finished
-                text = (choice.get("delta") or {}).get("content")
-                if text:
-                    yield text
-    if finished == "length":
+            text, reason = _pieces(event)
+            finished = reason or finished
+            if text:
+                yield text
+    if finished in ("length", "MAX_TOKENS"):
         log.warning("model %s cevabı uzunluk sınırında kesildi", m.model)
 
 
@@ -152,7 +194,7 @@ async def complete(messages: list[dict], key: str | None, on_text, needs_vision:
     finally:
         if own:
             await client.aclose()
-    if codes and all(c in ("401", "403") for c in codes):
+    if codes and all(c in ("400", "401", "403") for c in codes):
         raise LlmError("Yapay zekâ anahtarı geçersiz görünüyor. Sunucudaki anahtarı kontrol et.")
     if "429" in codes:
         raise LlmError("Ücretsiz yapay zekâ hakkı şu an doldu. Biraz sonra ya da yarın tekrar dene.")
