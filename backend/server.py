@@ -1,13 +1,7 @@
-"""
-Forge — Conversation-first AI Software Engineer.
+"""Forge sunucusu: konuşarak yazılım üretir.
 
-The user describes software in natural language; the AI plans and emits complete
-file trees. Every conversation is a project; every project owns messages and files.
-
-API (all under /api):
-  Projects  GET/POST /projects · GET/DELETE /projects/{id}
-  Messages  GET  /projects/{id}/messages · POST /projects/{id}/messages
-  Files     GET  /projects/{id}/files · GET /files/{id}
+Her sohbet bir projedir; her proje bir kullanıcınındır. Bütün yollar /api altında
+ve giriş ister (kök durum yolu ile hesap yolları hariç).
 """
 from __future__ import annotations
 
@@ -15,73 +9,102 @@ import asyncio
 import logging
 import os
 import re
+import time
 import uuid
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
 from starlette.middleware.cors import CORSMiddleware
 
-from emergentintegrations.llm.chat import ImageContent, LlmChat, UserMessage
+import auth
+import llm
+from protocol import clean_path, extract_files, local_check, visible_text
 
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / ".env")
+load_dotenv(Path(__file__).parent / ".env")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("forge")
+VERSION = "2.0.0"
 
-# ---------------------------------------------------------------- Infra
-mongo_url = os.environ["MONGO_URL"]
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ["DB_NAME"]]
-
-EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
-
-# Model registry: key -> (provider, model, label)
-MODELS: Dict[str, Dict[str, str]] = {
-    "claude-sonnet-4-5": {
-        "provider": "anthropic",
-        "model": "claude-sonnet-4-5-20250929",
-        "label": "Claude Sonnet 4.5",
-    },
-    "gpt-5": {
-        "provider": "openai",
-        "model": "gpt-5",
-        "label": "GPT-5",
-    },
-    "gemini-2.5-pro": {
-        "provider": "gemini",
-        "model": "gemini-2.5-pro",
-        "label": "Gemini 2.5 Pro",
-    },
-}
-DEFAULT_MODEL = "claude-sonnet-4-5"
+client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
+db = client[os.environ.get("DB_NAME", "forge")]
 
 
-def resolve_model(key: Optional[str]) -> tuple[str, str]:
-    entry = MODELS.get(key or DEFAULT_MODEL, MODELS[DEFAULT_MODEL])
-    return entry["provider"], entry["model"]
+async def ensure_indexes() -> None:
+    await db.users.create_index("email", unique=True)
+    await db.sessions.create_index("expires_at", expireAfterSeconds=0)
+    await db.projects.create_index([("user_id", 1), ("updated_at", -1)])
+    await db.messages.create_index([("project_id", 1), ("created_at", 1)])
+    await db.files.create_index([("project_id", 1), ("created_at", 1)])
+    await db.files.create_index("id")
+    await db.memories.create_index("user_id")
 
 
-app = FastAPI(title="Forge API", version="1.0.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        await ensure_indexes()
+    except Exception:  # veritabanı geç açılırsa sunucu yine ayağa kalksın
+        log.exception("veritabanına bağlanılamadı")
+    yield
+
+
+app = FastAPI(title="Forge API", version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 api = APIRouter(prefix="/api")
+
+MAX_BODY = 12_000_000          # resim + ekler
+MAX_FILES_CONTEXT = 240_000    # yapay zekâya giden güncel kod (karakter)
+MAX_HISTORY = 60_000
+
+
+@app.middleware("http")
+async def body_limit(request: Request, call_next):
+    from starlette.responses import JSONResponse
+    try:
+        size = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        size = MAX_BODY + 1
+    if size > MAX_BODY:
+        return JSONResponse({"detail": "Gönderilen dosya çok büyük."}, status_code=413)
+    return await call_next(request)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# ---------------------------------------------------------------- Models
+def _id() -> str:
+    return str(uuid.uuid4())
+
+
+async def current_user(authorization: Optional[str] = Header(None)) -> dict:
+    return await auth.user_for(db, authorization)
+
+
+User = Depends(current_user)
+
+
+# ---------------------------------------------------------------- Modeller
+class Credentials(BaseModel):
+    email: str
+    password: str = Field(max_length=200)
+    code: str = Field("", max_length=200)
+
+
 class Project(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=_id)
     title: str
     created_at: str = Field(default_factory=_now)
     updated_at: str = Field(default_factory=_now)
     message_count: int = 0
     file_count: int = 0
     archived: bool = False
-    model: str = DEFAULT_MODEL
+    model: str = ""
 
 
 class ProjectCreate(BaseModel):
@@ -96,28 +119,29 @@ class ProjectUpdate(BaseModel):
 
 
 class Message(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=_id)
     project_id: str
-    role: str  # user | assistant
+    role: str
     content: str
-    file_ids: List[str] = []
+    file_ids: list[str] = []
     image_base64: Optional[str] = None
+    model: Optional[str] = None
     created_at: str = Field(default_factory=_now)
 
 
 class TextAttachment(BaseModel):
-    name: str
+    name: str = Field(max_length=200)
     content: str
 
 
 class MessageCreate(BaseModel):
-    content: str
+    content: str = Field(max_length=20_000)
     image_base64: Optional[str] = None
-    attachments: List[TextAttachment] = []
+    attachments: list[TextAttachment] = Field(default=[], max_length=10)
 
 
 class MemoryEntry(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=_id)
     content: str
     enabled: bool = True
     created_at: str = Field(default_factory=_now)
@@ -137,7 +161,7 @@ class FileUpdate(BaseModel):
 
 
 class FileEntry(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = Field(default_factory=_id)
     project_id: str
     message_id: str
     path: str
@@ -146,13 +170,7 @@ class FileEntry(BaseModel):
     created_at: str = Field(default_factory=_now)
 
 
-class SendMessageResult(BaseModel):
-    user_message: Message
-    assistant_message: Message
-    files: List[FileEntry] = []
-
-
-# ---------------------------------------------------------------- LLM
+# ---------------------------------------------------------------- Yapay zekâya giden metin
 SYSTEM_PROMPT = """You are Forge — a permanent AI software engineering partner in the user's pocket.
 
 # TWO MODES: CHAT OR BUILD
@@ -181,13 +199,16 @@ Emit each file in this EXACT shape (parser depends on it):
 ```language
 <full file contents>
 ```
+===END FILE===
 
 Rules:
 - The language tag must be one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, plaintext.
 - Path is relative to project root (no leading slash).
 - Emit as many files as needed for a complete, runnable project.
 - Never truncate. Never write "...". Always full file contents.
-- If the user asks to EDIT, only re-emit files that CHANGE.
+- The CURRENT PROJECT FILES section of the user's message is the real, up-to-date code. Always base edits on it.
+- If the user asks to EDIT, only re-emit files that CHANGE, but each re-emitted file must be complete.
+- To remove a file, write a line exactly like: ===DELETE: relative/path===
 
 ## Part 3 — Sonraki adımlar (MANDATORY)
 End every build response with a short section titled "Sonraki adımlar" (Turkish) or "Next steps" (English) covering:
@@ -195,20 +216,11 @@ End every build response with a short section titled "Sonraki adımlar" (Turkish
 - **Doğrulama / Validate**: how to smoke-test that it works (a URL, a curl, a screen to open).
 - **Bilinen tuzaklar / Known pitfalls**: 1-2 specific gotchas for the chosen stack + versions.
 
-# STACK & VERSIONS (Feb 2026 — target LATEST STABLE)
+# STACK & VERSIONS
 
-Target these stable versions unless the user pins otherwise:
-- **Flutter 3.41+** (Dart 3.9+, Material 3 by default, Riverpod 2.x or the built-in `ValueNotifier`/`ChangeNotifier` patterns; avoid deprecated `RaisedButton`, `FlatButton`, `Scaffold.of`).
-- **React 19** (use `use()` hook, Actions, `useOptimistic`), **Next.js 15** (App Router with Server Components by default), **Vite 6**.
-- **Expo SDK 54** with **React Native 0.76** (expo-router file-based routing, `expo-image` not `<Image>` from RN for perf).
-- **Node.js 22 LTS** — use native `fetch`, `--env-file`, and top-level await.
-- **Python 3.13**, **FastAPI 0.115+**, **Pydantic v2** (`BaseModel` + `model_config`).
-- **Django 5.x**, **Flask 3.x** (use `flask.Flask` app factory + blueprints).
-- **Tailwind CSS 4** (new engine, no PostCSS config needed).
-- **PostgreSQL 17**, **SQLite 3.46+**.
-- **TypeScript 5.6+**, **Go 1.23+**, **Rust 1.83+**.
-
-Never emit deprecated APIs. When a framework recently changed conventions (Next.js App Router, React 19 Actions, Flutter Riverpod code-gen, Expo Router v4), use the CURRENT convention.
+Use the current stable versions you know, unless the user pins otherwise or the project files already fix a version (then keep it).
+Never emit deprecated or removed APIs. When you are not sure of an exact version, prefer a compatible range over inventing one.
+For small websites and tools with no other stated preference, prefer a single index.html with plain CSS and JavaScript: the user works on a phone.
 
 # BUILT-IN VALIDATION MINDSET
 
@@ -235,507 +247,384 @@ If the user attaches an image (UI screenshot, error trace, wireframe, mockup, ph
 - Code identifiers and comments may stay in English (industry norm); explanatory prose is in the user's language.
 """
 
-# Match: ===FILE: path===  then  ```lang\n...content...``` (non-greedy)
-FILE_BLOCK_RE = re.compile(
-    r"===FILE:\s*(?P<path>[^\n=]+?)===\s*```(?P<lang>[a-zA-Z0-9+_.-]*)\n(?P<body>.*?)```",
-    re.DOTALL,
-)
+DELETE_RE = re.compile(r"^===DELETE:\s*([^\n=]+?)\s*===[ \t]*$", re.MULTILINE)
 
 
-def extract_files(raw: str) -> tuple[str, list[dict]]:
-    """Split an LLM response into prose + parsed file blocks."""
-    files: list[dict] = []
-    for m in FILE_BLOCK_RE.finditer(raw):
-        files.append({
-            "path": m.group("path").strip().lstrip("/"),
-            "language": (m.group("lang") or "plaintext").lower() or "plaintext",
-            "content": m.group("body"),
-        })
-    prose = FILE_BLOCK_RE.sub("", raw).strip()
-    # Clean any dangling "===FILE:" artifacts if the AI produced malformed blocks
-    prose = re.sub(r"===FILE:.*", "", prose).strip()
-    # Strip orphan ``` fence markers that remain in the prose text
-    prose = re.sub(r"^```[a-zA-Z0-9+_.-]*\s*$", "", prose, flags=re.MULTILINE)
-    prose = re.sub(r"\n{3,}", "\n\n", prose).strip()
-    return prose, files
+async def latest_files(project_id: str) -> list[dict]:
+    """Her yolun son hâli (silinenler hariç)."""
+    docs = await db.files.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(5000)
+    by_path = {d["path"]: d for d in docs}
+    return [d for _, d in sorted(by_path.items()) if not d.get("deleted")]
 
 
-async def _load_memory_block() -> str:
-    """Enabled user memories, injected into the system prompt."""
-    docs = await db.memories.find({"enabled": True}, {"_id": 0}).sort("created_at", 1).to_list(200)
-    if not docs:
-        return ""
-    items = "\n".join(f"- {d['content']}" for d in docs)
-    return (
-        "\n\n# USER MEMORY\n"
-        "Facts and preferences the user asked you to remember. "
-        "Apply them silently when relevant:\n" + items
-    )
-
-
-async def _generate(
-    session_id: str,
-    transcript: list[dict],
-    new_user_msg: str,
-    image_base64: Optional[str] = None,
-    model_key: Optional[str] = None,
-) -> str:
-    """Stateless call: bundle history into a single user message.
-    Optionally attaches an image (for vision-enabled turns)."""
-    if transcript:
-        history_text = "\n\n".join(
-            (f"USER:\n{m['content']}" if m["role"] == "user" else f"ASSISTANT:\n{m['content']}")
-            for m in transcript
-        )
-        prompt = (
-            "The following is the conversation so far.\n\n"
-            f"{history_text}\n\n"
-            "======\n"
-            f"USER (new message):\n{new_user_msg}\n\n"
-            "Respond as Forge — CHAT mode for questions, BUILD mode with the strict FILE protocol when code is requested."
-        )
-    else:
-        prompt = new_user_msg
-
-    provider, model = resolve_model(model_key)
-    chat = LlmChat(
-        api_key=EMERGENT_LLM_KEY,
-        session_id=session_id,
-        system_message=SYSTEM_PROMPT + await _load_memory_block(),
-    ).with_model(provider, model)
-
-    msg_kwargs: Dict[str, Any] = {"text": prompt}
-    if image_base64:
-        # Accept either data URI ("data:image/png;base64,...") or raw base64
-        raw = image_base64.split(",", 1)[-1] if "," in image_base64 else image_base64
-        msg_kwargs["file_contents"] = [ImageContent(image_base64=raw)]
-    user_message = UserMessage(**msg_kwargs)
-
-    last_err: Optional[Exception] = None
-    for attempt in range(3):
-        try:
-            return (await chat.send_message(user_message)).strip()
-        except Exception as e:  # noqa: BLE001
-            msg = str(e).lower()
-            transient = any(k in msg for k in ("429", "rate", "concurrent", "timeout", "503"))
-            if not transient or attempt == 2:
-                raise
-            last_err = e
-            await asyncio.sleep(0.7 * (2 ** attempt))
-    if last_err:
-        raise last_err
-    raise RuntimeError("unreachable")
-
-
-async def _validate_and_fix(
-    session_id: str,
-    user_request: str,
-    files: list[dict],
-    model_key: Optional[str] = None,
-) -> tuple[list[dict], int]:
-    """
-    Second-pass code review. Returns (updated_files_by_path, fix_count).
-    updated_files_by_path contains ONLY files the reviewer changed.
-    """
+def files_block(files: list[dict]) -> str:
     if not files:
-        return [], 0
+        return ""
+    # Bütçe aşılırsa önce en büyük dosyalar yalnız adıyla geçer.
+    budget, full = MAX_FILES_CONTEXT, set()
+    for f in sorted(files, key=lambda f: len(f["content"])):
+        if len(f["content"]) > budget:
+            break
+        budget -= len(f["content"])
+        full.add(f["path"])
+    parts = ["# CURRENT PROJECT FILES"]
+    for f in files:
+        if f["path"] in full:
+            parts.append(f"===FILE: {f['path']}===\n```{f['language']}\n{f['content'].rstrip()}\n```\n===END FILE===")
+        else:
+            parts.append(f"(not shown, too large: {f['path']}, {len(f['content'])} characters. Do not rewrite it blindly; tell the user.)")
+    return "\n\n".join(parts)
 
-    files_text = "\n\n".join(
-        f"===FILE: {f['path']}===\n```{f['language']}\n{f['content']}\n```"
-        for f in files
-    )
-    prompt = f"""You are a strict senior code reviewer targeting Feb 2026 stable versions.
 
-USER REQUEST:
-{user_request}
+def with_attachments(content: str, attachments: list[dict]) -> str:
+    return "\n\n".join([content, *(f"# ATTACHED FILE: {a['name']}\n{a['content']}" for a in attachments)])
 
-FILES JUST GENERATED:
-{files_text}
 
-Flag and FIX:
-- Deprecated APIs or removed methods (e.g. Flutter RaisedButton, React defaultProps on function components, Next.js pages-router APIs when App Router is used).
-- Missing/wrong imports, wrong package names, wrong file paths.
-- Version-mismatch bugs (React 19, Flutter 3.41, Expo SDK 54, Python 3.13, FastAPI 0.115+).
-- Broken references between files, circular imports.
-- Obvious syntax errors, unresolved variables, wrong async/sync boundaries.
+async def build_messages(user_id: str, project_id: str, user_msg: dict) -> list[dict]:
+    memories = await db.memories.find({"user_id": user_id, "enabled": True}).sort("created_at", 1).to_list(200)
+    system = SYSTEM_PROMPT
+    if memories:
+        system += ("\n\n# USER MEMORY\nFacts and preferences the user asked you to remember. Apply them silently:\n"
+                   + "\n".join(f"- {m['content']}" for m in memories))
 
-OUTPUT PROTOCOL — follow exactly:
-- If NO issues: respond with the single token NO_CHANGES on its own line.
-- If issues: re-emit ONLY the files that CHANGED, using the SAME ===FILE:=== format. Do NOT restate untouched files. Do NOT add prose before or after. Full file contents only."""
+    docs = await db.messages.find({"project_id": project_id, "id": {"$ne": user_msg["id"]}}).sort("created_at", -1).to_list(40)
+    history, size = [], 0
+    for d in docs:
+        text = with_attachments(d["content"], d.get("attachments") or []) if d["role"] == "user" else d["content"]
+        size += len(text)
+        if size > MAX_HISTORY:
+            break
+        history.append({"role": d["role"], "content": text})
+    history.reverse()
 
-    provider, model = resolve_model(model_key)
-    chat = LlmChat(
-        api_key=EMERGENT_LLM_KEY,
-        session_id=f"{session_id}:review",
-        system_message="You are a strict code reviewer. You return either 'NO_CHANGES' or corrected files in the ===FILE:=== protocol.",
-    ).with_model(provider, model)
+    text = "\n\n".join(x for x in [
+        files_block(await latest_files(project_id)),
+        "# USER MESSAGE\n" + with_attachments(user_msg["content"], user_msg.get("attachments") or []),
+    ] if x)
+    content: Any = text
+    if user_msg.get("image_base64"):
+        content = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": user_msg["image_base64"]}}]
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": content}]
 
+
+def data_uri(image: Optional[str]) -> Optional[str]:
+    if not image:
+        return None
+    if not image.startswith("data:"):
+        image = f"data:image/jpeg;base64,{image}"
+    if not re.match(r"data:image/(png|jpe?g|webp|heic|heif);base64,[A-Za-z0-9+/=\s]+\Z", image):
+        raise HTTPException(400, "Bu resim türü desteklenmiyor.")
+    if len(image) > 8_000_000:
+        raise HTTPException(413, "Resim çok büyük. Daha küçük bir resim seç.")
+    return image
+
+
+# ---------------------------------------------------------------- İş (arka planda üretim)
+# Bellekte tutulur: cevap veritabanına yazıldığı için sunucu yeniden başlarsa
+# yalnız o an süren iş kaybolur.
+JOBS: dict[str, dict[str, Any]] = {}
+TASKS: set[asyncio.Task] = set()
+
+
+def _sweep_jobs() -> None:
+    old = time.time() - 1800
+    for k in [k for k, j in JOBS.items() if j["status"] != "pending" and j["t"] < old]:
+        JOBS.pop(k, None)
+
+
+async def run_job(job: dict, user_id: str, project: dict, user_msg: dict) -> None:
+    pid = project["id"]
     try:
-        raw = (await chat.send_message(UserMessage(text=prompt))).strip()
+        def on_text(text: str) -> None:
+            job["partial"], job["writing"] = visible_text(text)
+
+        messages = await build_messages(user_id, pid, user_msg)
+        vision = bool(user_msg.get("image_base64"))
+        raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision)
+        deletes = [p for p in (clean_path(x) for x in DELETE_RE.findall(raw)) if p]
+        prose, files, broken = extract_files(DELETE_RE.sub("", raw))
+
+        # Yalnız gerçek bir sorun bulunursa ikinci istek yapılır (ücretsiz hak boşa gitmesin).
+        problems = local_check(files) + [f"{p}: dosya yarım kaldı" for p in broken]
+        if problems:
+            job["phase"] = "validating"
+            ask = ("These files have problems. Re-emit ONLY these files, complete and corrected, in the same "
+                   "===FILE:=== protocol. No other text.\n" + "\n".join(problems))
+            try:
+                fixed_raw, _ = await llm.complete(
+                    [*messages, {"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
+                    used.key, lambda _t: None, needs_vision=vision)
+                bad = {p.split(":", 1)[0] for p in problems}
+                fixed = [f for f in extract_files(fixed_raw)[1] if f["path"] in bad and not local_check([f])]
+                files = [*({f["path"]: f for f in [*files, *fixed]}.values())]
+            except llm.LlmError:
+                log.info("düzeltme isteği yapılamadı")
+            left = {p.split(":", 1)[0] for p in local_check(files)} | {p for p in broken if p not in {f["path"] for f in files}}
+            if left:
+                prose += "\n\n⚠️ Şu dosyalarda sorun kalmış olabilir: " + ", ".join(sorted(left)) + ". \"Düzelt\" yazarsan tekrar denerim."
+
+        # Bu sırada proje silindiyse arkasında veri bırakma.
+        if not await db.projects.find_one({"id": pid, "user_id": user_id}):
+            raise llm.LlmError("Proje silindi.")
+
+        answer = Message(project_id=pid, role="assistant", content=prose.strip() or "Dosyalar hazır.", model=used.label)
+        entries = [FileEntry(project_id=pid, message_id=answer.id, **f) for f in files]
+        docs = [e.model_dump() for e in entries]
+        existing = {f["path"] for f in await latest_files(pid)}
+        docs += [{**FileEntry(project_id=pid, message_id=answer.id, path=p, language="plaintext", content="").model_dump(), "deleted": True}
+                 for p in deletes if p in existing and p not in {e.path for e in entries}]
+        if docs:
+            await db.files.insert_many(docs)
+        answer.file_ids = [e.id for e in entries]
+        await db.messages.insert_one(answer.model_dump())
+        await db.projects.update_one({"id": pid}, {
+            "$set": {"updated_at": _now(), "file_count": len(await latest_files(pid))}, "$inc": {"message_count": 1}})
+        job.update(status="done", phase="done", partial="", result={
+            "user_message": Message(**user_msg).model_dump(),
+            "assistant_message": answer.model_dump(),
+            "files": [e.model_dump() for e in entries],
+        })
+    except llm.LlmError as e:
+        job.update(status="error", phase="error", error=str(e))
     except Exception:
-        logging.exception("validation pass failed — accepting original files")
-        return [], 0
-
-    if raw.upper().startswith("NO_CHANGES"):
-        return [], 0
-
-    _, fixed = extract_files(raw)
-    return fixed, len(fixed)
+        log.exception("üretim başarısız")
+        job.update(status="error", phase="error", error="Beklenmeyen bir hata oldu. Tekrar dene.")
+    finally:
+        job["t"] = time.time()
 
 
-# ---------------------------------------------------------------- Async job store
-# In-memory: fine for single-worker uvicorn. A pod restart drops in-flight jobs
-# (they'd have failed anyway once the LLM socket closed).
-_JOBS: Dict[str, Dict[str, Any]] = {}
+def public_job(job: dict) -> dict:
+    return {k: job[k] for k in ("id", "project_id", "status", "phase", "partial", "writing", "result", "error")}
 
 
-async def _run_generation_job(
-    job_id: str,
-    project_id: str,
-    user_msg: Message,
-    transcript: list[dict],
-    model_key: Optional[str] = None,
-    prompt_content: Optional[str] = None,
-) -> None:
-    try:
-        _JOBS[job_id]["phase"] = "generating"
-        raw = await _generate(
-            f"forge:{project_id}",
-            transcript,
-            prompt_content or user_msg.content,
-            image_base64=user_msg.image_base64,
-            model_key=model_key,
-        )
-        prose, parsed_files = extract_files(raw)
-
-        # -- Automatic Build Validation (second-pass code review) --
-        fix_count = 0
-        if parsed_files:
-            _JOBS[job_id]["phase"] = "validating"
-            fixed, fix_count = await _validate_and_fix(
-                f"forge:{project_id}", user_msg.content, parsed_files,
-                model_key=model_key,
-            )
-            if fixed:
-                by_path = {f["path"]: f for f in parsed_files}
-                for f in fixed:
-                    by_path[f["path"]] = f
-                parsed_files = list(by_path.values())
-
-        if not prose and not parsed_files:
-            prose = raw
-
-        if parsed_files:
-            if fix_count > 0:
-                prose = (prose + f"\n\n_✓ Otomatik doğrulama: {fix_count} düzeltme uygulandı._").strip()
-            else:
-                prose = (prose + "\n\n_✓ Otomatik doğrulama: temiz._").strip()
-
-        assistant_msg = Message(
-            project_id=project_id,
-            role="assistant",
-            content=prose or "(boş yanıt)",
-            file_ids=[],
-        )
-        await db.messages.insert_one(assistant_msg.dict())
-
-        saved_files: List[FileEntry] = []
-        for f in parsed_files:
-            fe = FileEntry(
-                project_id=project_id,
-                message_id=assistant_msg.id,
-                path=f["path"],
-                language=f["language"],
-                content=f["content"],
-            )
-            await db.files.insert_one(fe.dict())
-            saved_files.append(fe)
-
-        if saved_files:
-            assistant_msg.file_ids = [f.id for f in saved_files]
-            await db.messages.update_one(
-                {"id": assistant_msg.id},
-                {"$set": {"file_ids": assistant_msg.file_ids}},
-            )
-
-        await db.projects.update_one(
-            {"id": project_id},
-            {
-                "$set": {"updated_at": _now()},
-                "$inc": {"message_count": 1, "file_count": len(saved_files)},
-            },
-        )
-
-        _JOBS[job_id].update({
-            "status": "done",
-            "phase": "done",
-            "result": SendMessageResult(
-                user_message=user_msg,
-                assistant_message=assistant_msg,
-                files=saved_files,
-            ).dict(),
-            "completed_at": _now(),
-        })
-    except Exception as e:  # noqa: BLE001
-        logging.exception("generation job failed")
-        _JOBS[job_id].update({
-            "status": "error",
-            "phase": "error",
-            "error": str(e),
-            "completed_at": _now(),
-        })
+# ---------------------------------------------------------------- Kullanım sınırı
+def _day() -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y-%m-%d")  # Türkiye günü
 
 
-# ---------------------------------------------------------------- Routes
+def daily_limit() -> int:
+    return max(1, int(os.environ.get("DAILY_LIMIT", "100")))
+
+
+async def spend(user_id: str) -> None:
+    key = f"{user_id}:{_day()}"
+    await db.usage.update_one({"_id": key}, {"$inc": {"count": 1}}, upsert=True)
+    if (await db.usage.find_one({"_id": key}))["count"] > daily_limit():
+        await db.usage.update_one({"_id": key}, {"$inc": {"count": -1}})
+        raise HTTPException(429, "Bugünkü istek hakkın bitti. Yarın devam edebilirsin.")
+
+
+# ---------------------------------------------------------------- Yollar
+@app.get("/")
 @api.get("/")
-async def root():
-    return {"service": "Forge", "status": "ok", "model": MODELS[DEFAULT_MODEL]["model"]}
+async def health():
+    return {"service": "Forge", "status": "ok", "version": VERSION}
+
+
+@api.post("/auth/register")
+async def register(body: Credentials):
+    token, user = await auth.register(db, body.email, body.password, body.code)
+    return {"token": token, "email": user["email"]}
+
+
+@api.post("/auth/login")
+async def login(body: Credentials):
+    token, user = await auth.login(db, body.email, body.password)
+    return {"token": token, "email": user["email"]}
+
+
+@api.post("/auth/logout")
+async def logout(authorization: Optional[str] = Header(None)):
+    await auth.logout(db, authorization)
+    return {"ok": True}
+
+
+@api.get("/me")
+async def me(user: dict = User):
+    used = await db.usage.find_one({"_id": f"{user['id']}:{_day()}"})
+    return {"email": user["email"], "used_today": (used or {}).get("count", 0), "daily_limit": daily_limit(), "version": VERSION}
 
 
 @api.get("/models")
-async def list_models():
-    return {
-        "default": DEFAULT_MODEL,
-        "models": [
-            {"key": k, "provider": v["provider"], "label": v["label"]}
-            for k, v in MODELS.items()
-        ],
-    }
+async def list_models(user: dict = User):
+    return {"default": llm.default_key(), "models": [
+        {"key": m.key, "provider": llm.PROVIDERS[m.provider].name, "label": m.label, "free": m.free} for m in llm.available()]}
 
 
-# ---- Projects
+async def own_project(project_id: str, user: dict) -> dict:
+    doc = await db.projects.find_one({"id": project_id, "user_id": user["id"]}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Proje bulunamadı.")
+    return doc
+
+
+async def own_file(file_id: str, user: dict) -> dict:
+    doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not doc or not await db.projects.find_one({"id": doc["project_id"], "user_id": user["id"]}):
+        raise HTTPException(404, "Dosya bulunamadı.")
+    return doc
+
+
+def check_model(key: Optional[str]) -> str:
+    keys = {m.key for m in llm.available()}
+    if key and key not in keys:
+        raise HTTPException(400, "Bu model kullanılamıyor.")
+    return key or llm.default_key()
+
+
 @api.post("/projects", response_model=Project)
-async def create_project(body: ProjectCreate):
-    title = (body.title or "Yeni Proje").strip()[:80] or "Yeni Proje"
-    model = body.model if body.model in MODELS else DEFAULT_MODEL
-    p = Project(title=title, model=model)
-    await db.projects.insert_one(p.dict())
+async def create_project(body: ProjectCreate, user: dict = User):
+    p = Project(title=(body.title or "").strip()[:80] or "Yeni Proje", model=check_model(body.model))
+    await db.projects.insert_one({**p.model_dump(), "user_id": user["id"]})
     return p
 
 
-@api.get("/projects", response_model=List[Project])
-async def list_projects(q: Optional[str] = None, archived: Optional[bool] = None):
-    query: Dict[str, Any] = {}
-    if q:
+@api.get("/projects", response_model=list[Project])
+async def list_projects(q: Optional[str] = None, archived: Optional[bool] = None, user: dict = User):
+    query: dict[str, Any] = {"user_id": user["id"]}
+    if q and q.strip():
         query["title"] = {"$regex": re.escape(q.strip()), "$options": "i"}
     if archived is not None:
-        query["archived"] = archived if archived else {"$ne": True}
-    docs = await db.projects.find(query, {"_id": 0}).sort("updated_at", -1).to_list(500)
-    return [Project(**d) for d in docs]
-
-
-@api.patch("/projects/{project_id}", response_model=Project)
-async def update_project(project_id: str, body: ProjectUpdate):
-    updates: Dict[str, Any] = {}
-    if body.title is not None:
-        title = body.title.strip()[:80]
-        if title:
-            updates["title"] = title
-    if body.archived is not None:
-        updates["archived"] = body.archived
-    if body.model is not None:
-        if body.model not in MODELS:
-            raise HTTPException(400, "Unknown model")
-        updates["model"] = body.model
-    if not updates:
-        raise HTTPException(400, "Nothing to update")
-    updates["updated_at"] = _now()
-    res = await db.projects.update_one({"id": project_id}, {"$set": updates})
-    if res.matched_count == 0:
-        raise HTTPException(404, "Project not found")
-    doc = await db.projects.find_one({"id": project_id}, {"_id": 0})
-    return Project(**doc)
+        query["archived"] = archived
+    return await db.projects.find(query, {"_id": 0}).sort("updated_at", -1).to_list(500)
 
 
 @api.get("/projects/{project_id}", response_model=Project)
-async def get_project(project_id: str):
-    doc = await db.projects.find_one({"id": project_id}, {"_id": 0})
-    if not doc:
-        raise HTTPException(404, "Project not found")
-    return Project(**doc)
+async def get_project(project_id: str, user: dict = User):
+    return await own_project(project_id, user)
+
+
+@api.patch("/projects/{project_id}", response_model=Project)
+async def update_project(project_id: str, body: ProjectUpdate, user: dict = User):
+    await own_project(project_id, user)
+    updates: dict[str, Any] = {}
+    if body.title and body.title.strip():
+        updates["title"] = body.title.strip()[:80]
+    if body.archived is not None:
+        updates["archived"] = body.archived
+    if body.model:
+        updates["model"] = check_model(body.model)
+    if not updates:
+        raise HTTPException(400, "Değişecek bir şey yok.")
+    await db.projects.update_one({"id": project_id}, {"$set": updates})
+    return await own_project(project_id, user)
 
 
 @api.delete("/projects/{project_id}")
-async def delete_project(project_id: str):
+async def delete_project(project_id: str, user: dict = User):
+    await own_project(project_id, user)
     await db.projects.delete_one({"id": project_id})
     await db.messages.delete_many({"project_id": project_id})
     await db.files.delete_many({"project_id": project_id})
     return {"deleted": project_id}
 
 
-# ---- Messages
-@api.get("/projects/{project_id}/messages", response_model=List[Message])
-async def list_messages(project_id: str):
-    docs = await db.messages.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
-    return [Message(**d) for d in docs]
+@api.get("/projects/{project_id}/messages", response_model=list[Message])
+async def list_messages(project_id: str, user: dict = User):
+    await own_project(project_id, user)
+    return await db.messages.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
 
 
 @api.post("/projects/{project_id}/messages")
-async def send_message(project_id: str, body: MessageCreate):
-    """
-    Kick off an async LLM generation. Returns immediately with a job_id so the
-    Cloudflare ingress (which caps at ~60s) is never held open on long outputs.
-    Client polls GET /api/jobs/{job_id}.
-    """
-    project = await db.projects.find_one({"id": project_id}, {"_id": 0})
-    if not project:
-        raise HTTPException(404, "Project not found")
-    if not body.content.strip():
-        raise HTTPException(400, "Empty message")
+async def send_message(project_id: str, body: MessageCreate, user: dict = User):
+    """Üretimi arka planda başlatır; istemci /jobs/{id} ile izler."""
+    project = await own_project(project_id, user)
+    text = body.content.strip()
+    if not text:
+        raise HTTPException(400, "Mesaj boş.")
+    image = data_uri(body.image_base64)
+    _sweep_jobs()
+    if any(j["project_id"] == project_id and j["status"] == "pending" for j in JOBS.values()):
+        raise HTTPException(409, "Bu projede bir cevap zaten yazılıyor.")
+    job = {"id": _id(), "project_id": project_id, "user_id": user["id"], "status": "pending", "phase": "generating",
+           "partial": "", "writing": [], "result": None, "error": None, "t": time.time()}
+    JOBS[job["id"]] = job
+    try:
+        await spend(user["id"])
+        msg = Message(project_id=project_id, role="user", content=text, image_base64=image).model_dump()
+        msg["attachments"] = [{"name": a.name, "content": a.content[:60_000]} for a in body.attachments]
+        await db.messages.insert_one(dict(msg))
+        updates: dict[str, Any] = {"updated_at": _now()}
+        if not project["message_count"]:
+            updates["title"] = text[:60].replace("\n", " ").strip()
+        await db.projects.update_one({"id": project_id}, {"$set": updates, "$inc": {"message_count": 1}})
+    except BaseException:
+        JOBS.pop(job["id"], None)
+        raise
+    task = asyncio.create_task(run_job(job, user["id"], project, msg))
+    TASKS.add(task)
+    task.add_done_callback(TASKS.discard)
+    return {"job_id": job["id"], "user_message": Message(**msg).model_dump()}
 
-    # Save user turn (counts as 1 message immediately)
-    content = body.content.strip()
-    prompt_content = content
-    if body.attachments:
-        names = ", ".join(a.name for a in body.attachments)
-        content = f"{content}\n\n📎 {names}".strip()
-        attach_text = "\n\n".join(
-            f"===ATTACHED FILE: {a.name}===\n{a.content[:60000]}"
-            for a in body.attachments
-        )
-        prompt_content = f"{prompt_content}\n\n{attach_text}"
-    user_msg = Message(
-        project_id=project_id,
-        role="user",
-        content=content,
-        image_base64=body.image_base64,
-    )
-    await db.messages.insert_one(user_msg.dict())
 
-    if project.get("message_count", 0) == 0:
-        auto_title = user_msg.content[:60].replace("\n", " ").strip()
-        if auto_title:
-            await db.projects.update_one(
-                {"id": project_id},
-                {"$set": {"title": auto_title}},
-            )
-
-    await db.projects.update_one(
-        {"id": project_id},
-        {"$set": {"updated_at": _now()}, "$inc": {"message_count": 1}},
-    )
-
-    # Build transcript (excluding the just-inserted turn — we pass it separately)
-    history_docs = await db.messages.find(
-        {"project_id": project_id}, {"_id": 0}
-    ).sort("created_at", 1).to_list(2000)
-    transcript = [
-        {"role": m["role"], "content": m["content"]}
-        for m in history_docs
-        if m["id"] != user_msg.id
-    ]
-
-    job_id = str(uuid.uuid4())
-    _JOBS[job_id] = {
-        "id": job_id,
-        "project_id": project_id,
-        "status": "pending",
-        "phase": "generating",
-        "created_at": _now(),
-        "result": None,
-        "error": None,
-        "completed_at": None,
-    }
-    asyncio.create_task(_run_generation_job(
-        job_id, project_id, user_msg, transcript,
-        model_key=project.get("model"),
-        prompt_content=prompt_content,
-    ))
-
-    return {"job_id": job_id, "user_message": user_msg.dict()}
+@api.get("/projects/{project_id}/job")
+async def active_job(project_id: str, user: dict = User):
+    """Ekran kapanıp açılınca süren işe yeniden bağlanmak için."""
+    await own_project(project_id, user)
+    job = next((j for j in JOBS.values() if j["project_id"] == project_id and j["status"] == "pending"), None)
+    return {"job_id": job["id"] if job else None}
 
 
 @api.get("/jobs/{job_id}")
-async def get_job(job_id: str):
-    job = _JOBS.get(job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    return job
+async def get_job(job_id: str, user: dict = User):
+    job = JOBS.get(job_id)
+    if not job or job["user_id"] != user["id"]:
+        raise HTTPException(404, "İş bulunamadı.")
+    return public_job(job)
 
 
-# ---- Files
-@api.get("/projects/{project_id}/files", response_model=List[FileEntry])
-async def list_project_files(project_id: str):
-    """Return latest version of each file path in the project."""
-    docs = await db.files.find({"project_id": project_id}, {"_id": 0}).sort("created_at", 1).to_list(4000)
-    by_path: Dict[str, dict] = {}
-    for d in docs:
-        by_path[d["path"]] = d
-    return [FileEntry(**d) for d in sorted(by_path.values(), key=lambda x: x["path"])]
+@api.get("/projects/{project_id}/files", response_model=list[FileEntry])
+async def list_project_files(project_id: str, user: dict = User):
+    await own_project(project_id, user)
+    return await latest_files(project_id)
 
 
 @api.get("/files/{file_id}", response_model=FileEntry)
-async def get_file(file_id: str):
-    doc = await db.files.find_one({"id": file_id}, {"_id": 0})
-    if not doc:
-        raise HTTPException(404, "File not found")
-    return FileEntry(**doc)
+async def get_file(file_id: str, user: dict = User):
+    return await own_file(file_id, user)
 
 
 @api.put("/files/{file_id}", response_model=FileEntry)
-async def update_file(file_id: str, body: FileUpdate):
-    res = await db.files.update_one({"id": file_id}, {"$set": {"content": body.content}})
-    if res.matched_count == 0:
-        raise HTTPException(404, "File not found")
-    doc = await db.files.find_one({"id": file_id}, {"_id": 0})
-    return FileEntry(**doc)
+async def update_file(file_id: str, body: FileUpdate, user: dict = User):
+    doc = await own_file(file_id, user)
+    await db.files.update_one({"id": file_id}, {"$set": {"content": body.content}})
+    return {**doc, "content": body.content}
 
 
-# ---- Memory
-@api.get("/memory", response_model=List[MemoryEntry])
-async def list_memory():
-    docs = await db.memories.find({}, {"_id": 0}).sort("created_at", 1).to_list(500)
-    return [MemoryEntry(**d) for d in docs]
+@api.get("/memory", response_model=list[MemoryEntry])
+async def list_memory(user: dict = User):
+    return await db.memories.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", 1).to_list(200)
 
 
 @api.post("/memory", response_model=MemoryEntry)
-async def create_memory(body: MemoryCreate):
-    content = body.content.strip()
-    if not content:
-        raise HTTPException(400, "Empty memory")
-    m = MemoryEntry(content=content[:500])
-    await db.memories.insert_one(m.dict())
+async def create_memory(body: MemoryCreate, user: dict = User):
+    if not body.content.strip():
+        raise HTTPException(400, "Boş bilgi eklenemez.")
+    m = MemoryEntry(content=body.content.strip()[:500])
+    await db.memories.insert_one({**m.model_dump(), "user_id": user["id"]})
     return m
 
 
 @api.patch("/memory/{memory_id}", response_model=MemoryEntry)
-async def update_memory(memory_id: str, body: MemoryUpdate):
-    updates: Dict[str, Any] = {}
-    if body.content is not None and body.content.strip():
+async def update_memory(memory_id: str, body: MemoryUpdate, user: dict = User):
+    updates: dict[str, Any] = {}
+    if body.content and body.content.strip():
         updates["content"] = body.content.strip()[:500]
     if body.enabled is not None:
         updates["enabled"] = body.enabled
     if not updates:
-        raise HTTPException(400, "Nothing to update")
-    res = await db.memories.update_one({"id": memory_id}, {"$set": updates})
-    if res.matched_count == 0:
-        raise HTTPException(404, "Memory not found")
-    doc = await db.memories.find_one({"id": memory_id}, {"_id": 0})
-    return MemoryEntry(**doc)
+        raise HTTPException(400, "Değişecek bir şey yok.")
+    where = {"id": memory_id, "user_id": user["id"]}
+    if not (await db.memories.update_one(where, {"$set": updates})).matched_count:
+        raise HTTPException(404, "Bilgi bulunamadı.")
+    return await db.memories.find_one(where, {"_id": 0})
 
 
 @api.delete("/memory/{memory_id}")
-async def delete_memory(memory_id: str):
-    await db.memories.delete_one({"id": memory_id})
+async def delete_memory(memory_id: str, user: dict = User):
+    await db.memories.delete_one({"id": memory_id, "user_id": user["id"]})
     return {"deleted": memory_id}
 
 
 app.include_router(api)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
-
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

@@ -28,6 +28,8 @@ import {
   type Project,
   type ModelInfo,
   type TextAttachment,
+  type JobStatus,
+  ApiError,
 } from "@/src/api";
 import { t, useLocale } from "@/src/i18n";
 
@@ -71,7 +73,10 @@ export default function ChatScreen() {
   const [filesOpen, setFilesOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
-  const [phase, setPhase] = useState<"generating" | "validating">("generating");
+  const [job, setJob] = useState<JobStatus | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const alive = useRef(true);
+  const following = useRef(false);
   const [err, setErr] = useState<string | null>(null);
   const seedFiredRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
@@ -89,8 +94,8 @@ export default function ChatScreen() {
       const map: Record<string, FileEntry> = {};
       for (const f of fs) map[f.id] = f;
       setFiles(map);
-    } catch (e) {
-      console.warn(e);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.loadFailed"));
     } finally {
       setLoading(false);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 100);
@@ -98,6 +103,55 @@ export default function ChatScreen() {
   }, [id]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  /** İşi bitene kadar izler; kısa internet kesintilerinde vazgeçmez. */
+  const follow = useCallback(async (jobId: string) => {
+    if (following.current) return;
+    following.current = true;
+    setSending(true);
+    let misses = 0;
+    try {
+      while (alive.current) {
+        let j: JobStatus;
+        try {
+          j = await api.getJob(jobId);
+          misses = 0;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) throw new Error(t("errors.jobLost"));
+          if (e instanceof ApiError && e.status === 401) return;
+          if (++misses > 8) throw e;
+          await new Promise((r) => setTimeout(r, 2500));
+          continue;
+        }
+        setJob(j);
+        if (j.status === "error") throw new Error(j.error ?? t("errors.sendFailed"));
+        if (j.status === "done") {
+          await load();
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.sendFailed"));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    } finally {
+      following.current = false;
+      setSending(false);
+      setJob(null);
+    }
+  }, [load]);
+
+  // Ekran kapanıp açıldıysa süren cevaba yeniden bağlan.
+  useEffect(() => {
+    if (!id) return;
+    api.activeJob(id).then((r) => { if (r.job_id) void follow(r.job_id); }).catch(() => {});
+  }, [id, follow]);
 
   useEffect(() => {
     api.listModels().then((r) => setModels(r.models)).catch(() => {});
@@ -132,7 +186,6 @@ export default function ChatScreen() {
     const content = (raw ?? input).trim();
     if ((!content && !pendingImage && pendingFiles.length === 0) || sending) return;
     setSending(true);
-    setPhase("generating");
     setErr(null);
     setInput("");
     const attached = pendingImage;
@@ -146,7 +199,7 @@ export default function ChatScreen() {
       id: `local-${Date.now()}`,
       project_id: id,
       role: "user",
-      content: content || "🖼️",
+      content: content || t(attached ? "chat.attachedImage" : "chat.attachedFile"),
       file_ids: [],
       image_base64: attached ? `data:${attached.mime};base64,${attached.b64}` : null,
       created_at: new Date().toISOString(),
@@ -157,60 +210,19 @@ export default function ChatScreen() {
     try {
       const { job_id, user_message } = await api.sendMessage(
         id,
-        content || (attached ? "(görsel eklendi)" : "(dosya eklendi)"),
-        attached?.b64,
+        optimistic.content,
+        optimistic.image_base64,
         attachedFiles,
       );
-      // Swap optimistic with the real user message from the server
-      setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimistic.id),
-        user_message,
-      ]);
-
-      // Poll job until done (max ~4 minutes)
-      let job: Awaited<ReturnType<typeof api.getJob>> | null = null;
-      for (let i = 0; i < 120; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
-        job = await api.getJob(job_id);
-        if (job.phase === "validating" || job.phase === "generating") {
-          setPhase(job.phase);
-        }
-        if (job.status !== "pending") break;
-      }
-      if (!job || job.status === "pending") {
-        throw new Error(t("errors.sendFailed"));
-      }
-      if (job.status === "error") {
-        throw new Error(job.error ?? t("errors.sendFailed"));
-      }
-
-      const done = job.result;
-      if (!done) throw new Error(t("errors.sendFailed"));
-
-      if (done.assistant_message) {
-        setMessages((prev) => [...prev, done.assistant_message]);
-      }
-      const doneFiles = Array.isArray(done.files) ? done.files : [];
-      if (doneFiles.length > 0) {
-        setFiles((prev) => {
-          const next = { ...prev };
-          for (const f of doneFiles) {
-            if (f && f.id) next[f.id] = f;
-          }
-          return next;
-        });
-      }
-
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 120);
-
-      // Refresh project (auto-title updates on first turn)
-      try {
-        setProject(await api.getProject(id));
-      } catch {}
+      setMessages((prev) => [...prev.filter((m) => m.id !== optimistic.id), user_message]);
+      await follow(job_id);
     } catch (e: any) {
+      // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur.
       setErr(e?.message ?? t("errors.sendFailed"));
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+      setInput(content);
+      setPendingImage(attached);
+      setPendingFiles(attachedFiles);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
       setSending(false);
@@ -230,9 +242,9 @@ export default function ChatScreen() {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ["images"],
         base64: true,
-        quality: 0.7,
+        quality: 0.5,
         allowsEditing: false,
       });
       if (result.canceled) return;
@@ -271,8 +283,13 @@ export default function ChatScreen() {
 
   const deleteProject = async () => {
     if (!id) return;
-    await api.deleteProject(id);
-    router.back();
+    setConfirmDelete(false);
+    try {
+      await api.deleteProject(id);
+      router.back();
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
+    }
   };
 
   return (
@@ -310,10 +327,26 @@ export default function ChatScreen() {
         >
           <Ionicons name="folder-open-outline" size={20} color={theme.color.textDim} />
         </Pressable>
-        <Pressable onPress={deleteProject} hitSlop={16} testID="chat-delete">
+        <Pressable onPress={() => setConfirmDelete(true)} hitSlop={16} testID="chat-delete">
           <Ionicons name="trash-outline" size={20} color={theme.color.textFaint} />
         </Pressable>
       </View>
+
+      <Modal visible={confirmDelete} transparent animationType="fade" onRequestClose={() => setConfirmDelete(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setConfirmDelete(false)}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalLabelText}>{t("common.confirmDelete")}</Text>
+            <View style={{ flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 8 }}>
+              <Pressable testID="delete-cancel" style={styles.modalBtn} onPress={() => setConfirmDelete(false)}>
+                <Text style={styles.modelLabel}>{t("common.cancel")}</Text>
+              </Pressable>
+              <Pressable testID="delete-confirm" style={[styles.modalBtn, { backgroundColor: theme.color.error }]} onPress={deleteProject}>
+                <Text style={[styles.modelLabel, { color: "#fff" }]}>{t("common.delete")}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Pressable>
+      </Modal>
 
       <Modal
         visible={modelPickerOpen}
@@ -382,7 +415,7 @@ export default function ChatScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={styles.filePath} numberOfLines={1}>{f.path}</Text>
                       <Text style={styles.fileMeta}>
-                        {f.language.toUpperCase()} · {lineCount(f.content)}
+                        {f.language.toUpperCase()} · {t("file.lines", { n: lineCount(f.content) })}
                       </Text>
                     </View>
                     <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
@@ -395,7 +428,7 @@ export default function ChatScreen() {
       </Modal>
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "web" ? undefined : "padding"}
         style={{ flex: 1 }}
         keyboardVerticalOffset={0}
       >
@@ -434,11 +467,23 @@ export default function ChatScreen() {
               />
             ))}
 
+            {sending && !!job?.partial && (
+              <View style={{ alignItems: "flex-start" }} testID="partial-reply">
+                <View style={[styles.bubble, styles.bubbleAssistant]}>
+                  <Text style={styles.bubbleTextAssistant}>{job.partial}</Text>
+                </View>
+              </View>
+            )}
+
             {sending && (
               <View style={styles.thinking} testID="thinking-indicator">
                 <ActivityIndicator size="small" color={theme.color.brand} />
                 <Text style={styles.thinkingText}>
-                  {phase === "validating" ? t("chat.validating") : t("chat.thinking")}
+                  {job?.phase === "validating"
+                    ? t("chat.validating")
+                    : job?.writing.length
+                      ? t("chat.writing", { file: job.writing[job.writing.length - 1] })
+                      : t("chat.more")}
                 </Text>
               </View>
             )}
@@ -446,7 +491,7 @@ export default function ChatScreen() {
             {err && (
               <View style={styles.errBox}>
                 <Ionicons name="warning-outline" size={16} color={theme.color.error} />
-                <Text style={styles.errText}>{err}</Text>
+                <Text style={styles.errText} testID="chat-error">{err}</Text>
               </View>
             )}
           </ScrollView>
@@ -519,7 +564,7 @@ export default function ChatScreen() {
               placeholderTextColor={theme.color.textFaint}
               style={styles.input}
               multiline
-              maxLength={2000}
+              maxLength={20000}
               editable={!sending}
             />
             <Pressable
@@ -553,7 +598,15 @@ function Bubble({
           isUser ? styles.bubbleUser : styles.bubbleAssistant,
         ]}
       >
-        <Text style={isUser ? styles.bubbleTextUser : styles.bubbleTextAssistant}>
+        {!!message.image_base64 && (
+          <Image
+            testID="bubble-image"
+            source={{ uri: message.image_base64.startsWith("data:") ? message.image_base64 : `data:image/jpeg;base64,${message.image_base64}` }}
+            style={styles.bubbleImage}
+            resizeMode="cover"
+          />
+        )}
+        <Text selectable style={isUser ? styles.bubbleTextUser : styles.bubbleTextAssistant}>
           {message.content}
         </Text>
       </View>
@@ -580,7 +633,7 @@ function Bubble({
                 <View style={{ flex: 1 }}>
                   <Text style={styles.filePath} numberOfLines={1}>{f.path}</Text>
                   <Text style={styles.fileMeta}>
-                    {f.language.toUpperCase()} · {lineCount(f.content)} {t("file.lines", { n: "" }).trim().replace("{n}", "").trim() || "satır"}
+                    {f.language.toUpperCase()} · {t("file.lines", { n: lineCount(f.content) })}
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
@@ -640,6 +693,9 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.lg,
     maxWidth: "88%",
   },
+  bubbleImage: { width: 220, height: 220, borderRadius: 12, marginBottom: 8 },
+  modalLabelText: { color: theme.color.text, fontSize: theme.type.lg, lineHeight: 24 },
+  modalBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: theme.radius.md, backgroundColor: theme.color.surface4 },
   bubbleUser: {
     backgroundColor: theme.color.brand,
     borderBottomRightRadius: 4,
@@ -713,9 +769,6 @@ const styles = StyleSheet.create({
   errText: { color: theme.color.error, fontSize: theme.type.sm, flex: 1 },
 
   inputBar: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
     paddingHorizontal: theme.space.md,
     paddingTop: theme.space.sm,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -746,7 +799,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 8,
-    flex: 1,
   },
   attachBtn: {
     width: 40,

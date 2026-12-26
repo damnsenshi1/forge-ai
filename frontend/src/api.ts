@@ -1,22 +1,52 @@
-/**
- * Forge API client.
- * BASE = EXPO_PUBLIC_BACKEND_URL from .env, all routes are /api-prefixed.
- */
-const BASE = process.env.EXPO_PUBLIC_BACKEND_URL;
+/** Forge sunucu istemcisi. Bütün yollar /api altında ve giriş ister. */
+import { t } from "@/src/i18n";
+import { session } from "@/src/session";
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}/api${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
+  const { server, token } = session.get();
+  if (!server) throw new ApiError(t("errors.noServer"), 0);
+  const abort = new AbortController();
+  // Ücretsiz sunucu uykudan yaklaşık bir dakikada uyanır.
+  const timer = setTimeout(() => abort.abort(), 90_000);
+  let res: Response;
+  try {
+    res = await fetch(`${server}/api${path}`, {
+      ...init,
+      signal: abort.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch {
+    throw new ApiError(t("errors.network"), 0);
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`API ${path} → ${res.status}: ${body}`);
+    let detail = "";
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") detail = body.detail;
+    } catch {}
+    // Oturum düştüyse giriş ekranına dönülür.
+    if (res.status === 401 && token && session.get().token === token) await session.clear();
+    throw new ApiError(detail || t("errors.generic"), res.status);
   }
   return res.json() as Promise<T>;
+}
+
+export interface Me {
+  email: string;
+  used_today: number;
+  daily_limit: number;
+  version: string;
 }
 
 export interface Project {
@@ -34,6 +64,7 @@ export interface ModelInfo {
   key: string;
   provider: string;
   label: string;
+  free: boolean;
 }
 
 export interface MemoryEntry {
@@ -55,6 +86,7 @@ export interface Message {
   content: string;
   file_ids: string[];
   image_base64?: string | null;
+  model?: string | null;
   created_at: string;
 }
 
@@ -83,14 +115,21 @@ export interface JobStatus {
   id: string;
   project_id: string;
   status: 'pending' | 'done' | 'error';
-  phase?: 'generating' | 'validating' | 'done' | 'error';
+  phase: 'generating' | 'validating' | 'done' | 'error';
+  partial: string;
+  writing: string[];
   result: SendMessageResult | null;
   error: string | null;
-  created_at: string;
-  completed_at: string | null;
 }
 
 export const api = {
+  login: (email: string, password: string) =>
+    req<{ token: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  register: (email: string, password: string, code: string) =>
+    req<{ token: string }>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, code }) }),
+  logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+  me: () => req<Me>('/me'),
+
   listProjects: (opts?: { q?: string; archived?: boolean }) => {
     const params = new URLSearchParams();
     if (opts?.q) params.set('q', opts.q);
@@ -130,6 +169,7 @@ export const api = {
         attachments: attachments ?? [],
       }),
     }),
+  activeJob: (projectId: string) => req<{ job_id: string | null }>(`/projects/${projectId}/job`),
   getJob: (jobId: string) => req<JobStatus>(`/jobs/${jobId}`),
 
   listFiles: (projectId: string) =>

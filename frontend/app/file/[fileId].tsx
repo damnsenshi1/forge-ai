@@ -181,7 +181,7 @@ export default function FileViewer() {
 
       {editing ? (
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
+          behavior={Platform.OS === "web" ? undefined : "padding"}
           style={{ flex: 1 }}
         >
           <TextInput

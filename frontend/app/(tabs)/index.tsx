@@ -39,6 +39,7 @@ export default function ChatsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
+  const [err, setErr] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [actionTarget, setActionTarget] = useState<Project | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Project | null>(null);
@@ -49,8 +50,9 @@ export default function ChatsScreen() {
         q: query.trim() || undefined,
         archived: showArchived,
       }));
-    } catch (e) {
-      console.warn(e);
+      setErr(null);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.loadFailed"));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -69,8 +71,8 @@ export default function ChatsScreen() {
     try {
       await api.updateProject(p.id, { archived: !p.archived });
       load();
-    } catch (e) {
-      console.warn(e);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     }
   };
 
@@ -79,8 +81,8 @@ export default function ChatsScreen() {
     try {
       await api.deleteProject(p.id);
       load();
-    } catch (e) {
-      console.warn(e);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     }
   };
 
@@ -90,9 +92,9 @@ export default function ChatsScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     try {
       const p = await api.createProject(seed);
-      router.push({ pathname: `/project/${p.id}`, params: { seed: seed ?? "" } });
-    } catch (e) {
-      console.warn(e);
+      router.push({ pathname: `/project/${p.id}`, params: { seed: seed ?? "" } } as any);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     } finally {
       setCreating(false);
     }
@@ -141,11 +143,19 @@ export default function ChatsScreen() {
         </Pressable>
       </View>
 
+      {err && (
+        <Pressable testID="list-error" onPress={() => { setLoading(true); load(); }} style={styles.errBox}>
+          <Ionicons name="warning-outline" size={16} color={theme.color.error} />
+          <Text style={styles.errText}>{err}</Text>
+          <Text style={[styles.errText, { flex: 0, fontWeight: "700" }]}>{t("common.retry")}</Text>
+        </Pressable>
+      )}
+
       {loading ? (
         <View style={styles.centered}>
           <ActivityIndicator color={theme.color.brand} />
         </View>
-      ) : projects.length === 0 ? (
+      ) : err && projects.length === 0 ? null : projects.length === 0 ? (
         query.trim() || showArchived ? (
           <View style={styles.centered}>
             <Text style={styles.noResults}>
@@ -273,7 +283,7 @@ export default function ChatsScreen() {
         </Pressable>
       </Modal>
 
-      <View style={[styles.fabWrap, { bottom: 96, pointerEvents: "box-none" }]}>
+      {projects.length > 0 && <View style={[styles.fabWrap, { bottom: 76 + Math.max(insets.bottom, 10), pointerEvents: "box-none" }]}>
         <Pressable
           testID="new-chat-fab"
           onPress={() => startProject()}
@@ -293,7 +303,7 @@ export default function ChatsScreen() {
             <Text style={styles.fabText}>{t("chats.new")}</Text>
           </View>
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
 }
@@ -355,6 +365,11 @@ function EmptyState({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
+  errBox: {
+    flexDirection: "row", alignItems: "center", gap: 8, margin: theme.space.lg, marginBottom: 0,
+    padding: theme.space.md, borderRadius: theme.radius.md, backgroundColor: "#25100F",
+  },
+  errText: { color: theme.color.error, fontSize: theme.type.sm, flex: 1 },
   centered: { flex: 1, alignItems: "center", justifyContent: "center" },
   header: {
     paddingHorizontal: theme.space.lg,

@@ -80,3 +80,7 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/
+# Gizli bilgiler: asla repoya girmez
+.env
+.env.*
+!.env.example

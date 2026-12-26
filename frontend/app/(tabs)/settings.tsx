@@ -13,14 +13,29 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import Constants from "expo-constants";
 
 import { theme } from "@/src/theme";
-import { api, type MemoryEntry } from "@/src/api";
+import { api, type Me, type MemoryEntry, type ModelInfo } from "@/src/api";
+import { session, useSession } from "@/src/session";
 import { t, useLocale, type Locale } from "@/src/i18n";
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const [locale, setLocale] = useLocale();
+  const { server } = useSession();
+  const [me, setMe] = useState<Me | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+
+  useFocusEffect(useCallback(() => {
+    api.me().then(setMe).catch(() => {});
+    api.listModels().then((r) => setModels(r.models)).catch(() => {});
+  }, []));
+
+  const logout = async () => {
+    await api.logout().catch(() => {});
+    await session.clear();
+  };
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -29,11 +44,23 @@ export default function SettingsScreen() {
         <Text style={styles.title}>{t("settings.title")}</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: theme.space.lg, paddingBottom: 140 }}>
+        <Section title={t("settings.section.account")}>
+          <Row icon="person-outline" label={t("settings.row.email")} value={me?.email ?? "…"} />
+          <Row icon="flash-outline" label={t("settings.row.usage")} value={me ? `${me.used_today} / ${me.daily_limit}` : "…"} />
+          <Row icon="server-outline" label={t("settings.row.server")} value={server.replace(/^https?:\/\//, "")} />
+          <Row icon="pulse-outline" label={t("settings.row.version")} value={Constants.expoConfig?.version ?? ""} />
+          <Pressable testID="logout" onPress={logout} style={styles.row}>
+            <View style={styles.rowLeft}>
+              <Ionicons name="log-out-outline" size={16} color={theme.color.error} />
+              <Text style={[styles.rowLabel, { color: theme.color.error }]}>{t("settings.logout")}</Text>
+            </View>
+          </Pressable>
+        </Section>
+
         <Section title={t("settings.section.model")}>
-          <Row icon="hardware-chip-outline" label={t("settings.row.model")} value={t("settings.aiModelValue")} />
-          <Row icon="business-outline" label={t("settings.row.provider")} value={t("settings.providerValue")} />
-          <Row icon="server-outline" label={t("settings.row.runtime")} value={t("settings.runtimeValue")} />
-          <Row icon="pulse-outline" label={t("settings.row.version")} value={t("settings.versionValue")} />
+          {models.map((m) => (
+            <Row key={m.key} icon="hardware-chip-outline" label={m.label} value={m.free ? t("settings.free") : t("settings.paid")} />
+          ))}
         </Section>
 
         <Section title={t("settings.section.language")}>
@@ -75,12 +102,6 @@ export default function SettingsScreen() {
           <Text style={styles.body}>{t("settings.about.body")}</Text>
         </Section>
 
-        <Section title={t("settings.section.roadmap")}>
-          <RoadmapRow phase={t("settings.roadmap.p1")} title={t("settings.roadmap.p1Title")} state="active" />
-          <RoadmapRow phase={t("settings.roadmap.p2")} title={t("settings.roadmap.p2Title")} state="next" />
-          <RoadmapRow phase={t("settings.roadmap.p3")} title={t("settings.roadmap.p3Title")} state="future" />
-          <RoadmapRow phase={t("settings.roadmap.p4")} title={t("settings.roadmap.p4Title")} state="future" />
-        </Section>
       </ScrollView>
     </View>
   );
@@ -205,30 +226,7 @@ function Row({ icon, label, value }: { icon: any; label: string; value: string }
         <Ionicons name={icon} size={16} color={theme.color.textDim} />
         <Text style={styles.rowLabel}>{label}</Text>
       </View>
-      <Text style={styles.rowValue}>{value}</Text>
-    </View>
-  );
-}
-
-function RoadmapRow({ phase, title, state }: { phase: string; title: string; state: "active" | "next" | "future" }) {
-  const dotColor =
-    state === "active" ? theme.color.brand :
-    state === "next" ? theme.color.warning :
-    theme.color.surface4;
-  return (
-    <View style={styles.row}>
-      <View style={styles.rowLeft}>
-        <View style={[styles.roadmapDot, { backgroundColor: dotColor }]} />
-        <View>
-          <Text style={styles.rowLabel}>{phase}</Text>
-          <Text style={styles.roadmapTitle}>{title}</Text>
-        </View>
-      </View>
-      {state === "active" && (
-        <View style={styles.activeBadge}>
-          <Text style={styles.activeBadgeText}>{t("settings.shipping")}</Text>
-        </View>
-      )}
+      <Text style={styles.rowValue} numberOfLines={1}>{value}</Text>
     </View>
   );
 }
@@ -269,21 +267,12 @@ const styles = StyleSheet.create({
   },
   rowLeft: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 },
   rowLabel: { color: theme.color.text, fontSize: theme.type.base, fontWeight: "600" },
-  rowValue: { color: theme.color.textDim, fontSize: theme.type.base },
+  rowValue: { color: theme.color.textDim, fontSize: theme.type.base, flexShrink: 1, marginLeft: 12 },
   body: {
     padding: theme.space.md,
     color: theme.color.textDim,
     fontSize: theme.type.base,
     lineHeight: 22,
-  },
-  roadmapDot: { width: 10, height: 10, borderRadius: 5 },
-  roadmapTitle: { color: theme.color.textDim, fontSize: theme.type.sm, marginTop: 2 },
-  activeBadge: {
-    paddingHorizontal: 8, paddingVertical: 3, borderRadius: theme.radius.pill,
-    backgroundColor: theme.color.brandSoft,
-  },
-  activeBadgeText: {
-    color: theme.color.brandGlow, fontSize: 9, fontWeight: "700", letterSpacing: 1,
   },
   pillRow: { flexDirection: "row", gap: 6 },
   langPill: {
