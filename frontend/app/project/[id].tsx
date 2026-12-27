@@ -57,6 +57,12 @@ export default function ChatScreen() {
   const [err, setErr] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const inputRef = useRef<TextInput>(null);
+  // Kullanıcı yukarı çıkıp okuyorsa yazı geldikçe aşağı çekilmez; en alttaysa altta kalır.
+  const atEnd = useRef(true);
+  const dragging = useRef(false);
+  const stick = useCallback(() => {
+    if (atEnd.current) scrollRef.current?.scrollToEnd({ animated: false });
+  }, []);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -170,6 +176,10 @@ export default function ChatScreen() {
       images: d.images.map((x, i) => ({ id: `${local}-${i}`, path: "", url: x.uri })),
     }]);
     setPosting((n) => n + 1);
+    // Klavye ve liste yerleşimi oturunca yeni mesaj mutlaka görünsün.
+    atEnd.current = true;
+    dragging.current = false;
+    for (const ms of [0, 120, 400]) setTimeout(stick, ms);
     line.current = line.current.then(() => post(d, content, local)).finally(() => setPosting((n) => n - 1));
   };
 
@@ -302,7 +312,15 @@ export default function ChatScreen() {
         ) : (
           <ScrollView
             ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={s.list}
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
+            onContentSizeChange={stick} onLayout={stick} scrollEventThrottle={32}
+            onScroll={(e) => {
+              const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+              const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 90;
+              // Klavye açılınca da kayma olayı gelir; alttan ayrılma yalnız parmakla olur.
+              if (near) atEnd.current = true;
+              else if (dragging.current || Platform.OS === "web") atEnd.current = false;
+            }}
+            onScrollBeginDrag={() => { dragging.current = true; }} onMomentumScrollEnd={() => { dragging.current = false; }}
           >
             {messages.length === 0 && !busy && (
               <View style={s.intro}>
