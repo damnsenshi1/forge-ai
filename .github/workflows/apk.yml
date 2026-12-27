@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["frontend/**", ".github/workflows/apk.yml"]
+    paths: ["frontend/**", "!frontend/tests/**", ".github/workflows/apk.yml"]
 permissions:
   contents: write
 concurrency: { group: "apk-${{ github.ref }}", cancel-in-progress: true }

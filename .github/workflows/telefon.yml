@@ -3,15 +3,15 @@ name: Telefon denemesi
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "deneme/**"]
     paths: ["frontend/**", ".github/workflows/telefon.yml"]
 permissions:
-  contents: read
+  contents: write
 concurrency: { group: "telefon-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   telefon:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       EXPO_PUBLIC_BACKEND_URL: http://10.0.2.2:8011
       MAESTRO_CLI_NO_ANALYTICS: "1"
@@ -21,6 +21,8 @@ jobs:
         with: { node-version: 22, cache: yarn, cache-dependency-path: frontend/yarn.lock }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { cache-read-only: false }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -q -r backend/requirements-dev.txt
@@ -48,3 +50,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: telefon, path: sonuc }
+      # Görüntüler (yalnız sahte veri) deneme-sonuc dalında da durur; her denemede üstüne yazılır.
+      - if: always()
+        run: |
+          cd sonuc && git init -q -b deneme-sonuc && git add -A
+          git -c user.name=forge -c user.email=forge@users.noreply.github.com commit -qm "Deneme ${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" deneme-sonuc
