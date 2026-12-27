@@ -115,7 +115,7 @@ export default function ChatScreen() {
           }
           if (j.status !== "pending") break;
           setJob(j);
-          await new Promise((r) => setTimeout(r, 1000));
+          await new Promise((r) => setTimeout(r, 600));
         }
         if (!j || !alive.current) return;
         const good = j.status === "done";

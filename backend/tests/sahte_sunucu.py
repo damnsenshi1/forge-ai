@@ -56,7 +56,11 @@ Sonraki adımda fiyat listesi ekleyebilirim.
 ===MEMORY: Firması halı yıkama yapıyor==="""
 
 
-async def sahte(client, m, messages):
+async def sahte(client, m, messages, light=False):
+    if messages[0]["content"].startswith("You are the first voice"):
+        await asyncio.sleep(0.5)
+        yield "BUILD\nHemen başlıyorum:\n- Tek sayfalık site\n- Arama düğmesi ve hizmetler"
+        return
     if "resim yap" in str(messages[-1]["content"]):
         yield "Resmini çizdim.\n\n===IMAGE: gorseller/manzara.jpg | 1280x720===\nA calm landscape\n===END IMAGE===\n"
         return

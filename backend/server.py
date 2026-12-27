@@ -285,6 +285,41 @@ To replace or drop an outdated note, write its number: ===FORGET: 3===
 MEMORY_AUTO = "When the user states a lasting fact or preference, note it without being asked."
 MEMORY_ASKED = "Only when the user explicitly asks you to remember or forget something."
 
+OPENING_PROMPT = """You are the first voice of Forge, an assistant that builds pages, tools and pictures for a small business owner. While the real work starts, you tell the user at once what will happen.
+
+First line: exactly BUILD or CHAT.
+- BUILD: they ask to create, change, fix, add or draw something, and the request is clear enough to start.
+- CHAT: a greeting, a question, an opinion, or a request that first needs a question back. Then write nothing else.
+
+After BUILD, in the user's language (default Turkish):
+- one short sentence saying you are starting;
+- then a bullet list ("- ") of what will be done, one bullet for EACH separate thing they asked, in their own terms, at most 7 short bullets. Include the "don't" requests too.
+Plain words, no code, no file names, no time estimates, no promises about results, no invented facts, no heading, no closing line."""
+
+PLAN_SAID = """
+
+# ALREADY SHOWN TO THE USER
+You have just told the user this plan and they are reading it:
+{plan}
+Now carry out every item. Do not repeat the plan or greet again: start directly with the files (or pictures), then the closing note."""
+
+
+def opening_messages(messages: list[dict]) -> list[dict]:
+    """Açılış için kısa bağlam: hafıza, son konuşma ve yeni mesaj; kodun kendisi gitmez."""
+    memory = messages[0]["content"].partition("# USER MEMORY")[2]
+    last = messages[-1]["content"]
+    parts = last if isinstance(last, list) else [{"type": "text", "text": last}]
+    before, _, wish = parts[0]["text"].rpartition("# USER MESSAGE\n")
+    names = re.findall(r"^===FILE: (.+?)===$", before, re.MULTILINE)
+    context = "\n".join(x for x in (
+        "What we know about the user:" + memory[:3000] if memory else "",
+        "The project already has: " + ", ".join(names[:30]) if names else "The project is empty.",
+        *(f"{m['role']}: {str(m['content'])[:400]}" for m in messages[-5:-1])) if x)
+    images = [p for p in parts[1:] if p["type"] != "text"][:3]
+    return [{"role": "system", "content": OPENING_PROMPT + "\n\n# CONTEXT\n" + context},
+            {"role": "user", "content": [{"type": "text", "text": wish[:6000]}, *images] if images else wish[:6000]}]
+
+
 # Yalnız resim üretimi bağlıyken eklenir.
 DRAW_PROMPT = """
 
@@ -489,17 +524,25 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
     end: dict[str, Any] = {}
     pid = project["id"]
     try:
+        plan = ""
+
         def on_text(text: str) -> None:
-            job["partial"], job["writing"] = visible_text(text)
+            seen, job["writing"] = visible_text(text)
+            job["partial"] = "\n\n".join(x for x in (plan, seen) if x)
 
         messages = await build_messages(user_id, pid, turn)
+        kind, plan_text = await llm.opening(opening_messages(messages), lambda text: job.update(partial=text))
+        plan = plan_text
+        if plan:
+            messages[0]["content"] += PLAN_SAID.replace("{plan}", plan)
         known = await db.memories.find({"user_id": user_id, "enabled": True}, {"_id": 0}).sort("created_at", 1).to_list(200)
         vision = any(m.get("images") or m.get("image_base64") for m in turn)
-        raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision)
+        raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision, chat=kind == "chat")
         raw, learned = await learn(user_id, raw, known)
         deletes = [p for p in (clean_path(x) for x in DELETE_RE.findall(raw)) if p]
         body, wanted = extract_images(DELETE_RE.sub("", raw))
         prose, files, broken = extract_files(body)
+        prose = "\n\n".join(x for x in (plan, prose) if x)
 
         # Yalnız gerçek bir sorun bulunursa ikinci istek yapılır (ücretsiz hak boşa gitmesin).
         present = {f["path"] for f in await latest_files(pid)} - set(deletes)

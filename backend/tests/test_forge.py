@@ -76,6 +76,8 @@ def forge(monkeypatch):
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(handler)))
 
     monkeypatch.setattr(llm, "ROUND_WAIT", 0)
+    monkeypatch.setattr(llm, "OPENING", False)
+    monkeypatch.setattr(llm, "_THINKING_OK", True)
     with TestClient(server.app) as c:
         c.ai = ai
         yield c
@@ -210,11 +212,11 @@ def test_silent_model_does_not_block(forge, monkeypatch):
     monkeypatch.setattr(llm, "FIRST_WAIT", .05)
     real, waits = llm._stream_one, []
 
-    async def slow(client, m, messages):
+    async def slow(client, m, messages, light=False):
         if m.key == "gemini-flash":
             waits.append(1)
             await asyncio.Event().wait()
-        async for x in real(client, m, messages):
+        async for x in real(client, m, messages, light):
             yield x
     monkeypatch.setattr(llm, "_stream_one", slow)
     h = signup(forge)
@@ -229,7 +231,7 @@ def test_silent_model_does_not_hold_the_answer(forge, monkeypatch):
     monkeypatch.setattr(llm, "FIRST_WAIT", 5)
     started, stopped = [], []
 
-    async def fake(client, m, messages):
+    async def fake(client, m, messages, light=False):
         started.append(m.key)
         try:
             if m.key == "gemini-flash":
@@ -255,7 +257,7 @@ def test_silent_model_does_not_hold_the_answer(forge, monkeypatch):
 
 
 def test_model_that_breaks_midway_is_replaced(forge, monkeypatch):
-    async def fake(client, m, messages):
+    async def fake(client, m, messages, light=False):
         yield "yarım " if m.key == "gemini-flash" else "tam cevap"
         if m.key == "gemini-flash":
             raise llm._Try("stream")
@@ -391,7 +393,7 @@ def test_messages_sent_while_writing_wait_in_line(forge, monkeypatch):
     import asyncio
     seen = []
 
-    async def slow(client, m, messages):
+    async def slow(client, m, messages, light=False):
         seen.append(messages)
         await asyncio.sleep(.25)
         yield f"cevap {len(seen)}"
@@ -601,6 +603,53 @@ def test_broken_page_is_repaired(forge):
     ask_again = forge.ai.requests[1][1]["messages"][-1]["content"]
     assert "ekle()" in ask_again and "does not parse" in ask_again
     assert "function ekle(){}" in done["files"][0]["content"] and "⚠️" not in done["assistant_message"]["content"]
+
+
+def test_plan_is_shown_first(forge, monkeypatch):
+    """Hızlı model önce ne yapılacağını söyler; asıl model o planı bilerek işe başlar."""
+    monkeypatch.setattr(llm, "OPENING", True)
+    calls, gate = [], {}
+
+    async def fake(client, m, messages, light=False):
+        calls.append((m.key, messages, light))
+        if messages[0]["content"].startswith("You are the first voice"):
+            for x in ("BUI", "LD\nHemen başlıyorum:\n- Mavi", " sayfa") if "yap" in str(messages[-1]["content"]) else ("CHAT",):
+                yield x
+        else:
+            await asyncio.sleep(gate.get("wait", 0))
+            yield SITE if "ALREADY SHOWN" in messages[0]["content"] else "Merhaba"
+
+    monkeypatch.setattr(llm, "_stream_one", fake)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    gate["wait"] = .3
+    job = forge.post(f"/api/projects/{pid}/messages", json={"content": "Mavi sayfa yap"}, headers=h).json()["job_id"]
+    time.sleep(.12)
+    now = forge.get(f"/api/jobs/{job}", headers=h).json()
+    assert now["status"] == "pending" and now["partial"] == "Hemen başlıyorum:\n- Mavi sayfa"
+    time.sleep(.5)
+    done = forge.get(f"/api/jobs/{job}", headers=h).json()["result"]
+    assert done["assistant_message"]["content"].startswith("Hemen başlıyorum:\n- Mavi sayfa\n\nTek sayfalık site yazdım.")
+    assert "- Mavi sayfa" in calls[1][1][0]["content"] and calls[1][0] == "gemini-flash" and not calls[1][2]
+
+    gate["wait"], calls[:] = 0, []
+    assert ask(forge, h, pid, "selam")["result"]["assistant_message"]["content"] == "Merhaba"
+    assert "index.html" in calls[0][1][0]["content"] and "<h1>" not in str(calls[0][1])  # açılışa kod gitmez
+    assert calls[1][2]  # sohbette hafif düşünme
+
+    async def broken(client, m, messages, light=False):
+        if messages[0]["content"].startswith("You are the first voice"):
+            yield "BUILD\nYarım"
+            raise llm._Try("503")
+        yield "Merhaba"
+    monkeypatch.setattr(llm, "_stream_one", broken)
+    assert ask(forge, h, pid, "yap")["result"]["assistant_message"]["content"] == "Merhaba"
+
+
+def test_thinking_is_visible_to_the_server(forge):
+    h = signup(forge)
+    ask(forge, h, new_project(forge, h), "selam")
+    assert forge.ai.requests[0][1]["generationConfig"] == {"thinkingConfig": {"includeThoughts": True}}
 
 
 # ---- ayrıştırma
