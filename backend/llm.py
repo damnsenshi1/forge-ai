@@ -39,6 +39,8 @@ class Model:
 PROVIDERS = {
     "gemini": Provider("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY"),
     "openrouter": Provider("OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    # Resim üretimiyle aynı anahtar; günlük ücretsiz hak ortaktır, bitince hata döner, ücret yazmaz.
+    "cloudflare": Provider("Cloudflare", "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1", "CLOUDFLARE_API_TOKEN"),
     "anthropic": Provider("Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
 }
 
@@ -48,6 +50,8 @@ MODELS = [
     Model("gemini-flash-36", "gemini", "gemini-3.6-flash", "Gemini 3.6 Flash", vision=True),
     Model("glm", "openrouter", "z-ai/glm-5.3:free", "GLM 5.3"),
     Model("flint", "openrouter", "recursive/flint-v1.1:free", "Flint 1.1"),
+    Model("gpt-oss", "cloudflare", "@cf/openai/gpt-oss-120b", "GPT-OSS 120B"),
+    Model("glm-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash", "GLM 4.7 Flash"),
     Model("gemini-lite", "gemini", "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", vision=True),
     Model("claude-sonnet", "anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6", free=False, vision=True),
     Model("claude-opus", "anthropic", "claude-opus-5-6", "Claude Opus 5.6", free=False, vision=True),
@@ -66,6 +70,8 @@ class _Try(Exception):
 
 
 def _key(m: Model) -> str:
+    if m.provider == "cloudflare" and not os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip():
+        return ""
     return os.environ.get(PROVIDERS[m.provider].key_env, "").strip()
 
 
@@ -140,6 +146,12 @@ def _request(m: Model, messages: list[dict]) -> dict:
     body = {"model": m.model, "messages": messages, "stream": True}
     if m.provider == "anthropic":
         body["max_tokens"] = 32000
+    if m.provider == "cloudflare":
+        base = base.format(account=os.environ["CLOUDFLARE_ACCOUNT_ID"].strip())
+        # Belirtilmezse gpt-oss 256 parçada keser.
+        body["max_tokens"] = 24000
+        if "gpt-oss" in m.model:
+            body["reasoning_effort"] = "low"
     return {"url": f"{base}/chat/completions", "json": body, "headers": {"Authorization": f"Bearer {_key(m)}"}}
 
 
@@ -165,8 +177,7 @@ async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict])
                 raise _Try("stream")
             text, reason = _pieces(event)
             finished = reason or finished
-            if text:
-                yield text
+            yield text  # boş parça "düşünüyor" demektir; bekleme süresi yeniden başlar
     if finished in ("length", "MAX_TOKENS"):
         log.warning("model %s cevabı uzunluk sınırında kesildi", m.model)
 

@@ -440,6 +440,24 @@ def test_picture_requests(forge, monkeypatch):
     assert "ücretsiz resim hakkı doldu" in done["content"] and done["images"] == []
 
 
+def test_cloudflare_backs_up_busy_google(forge, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    h = signup(forge)
+    keys = lambda: [m["key"] for m in forge.get("/api/models", headers=h).json()["models"]]
+    assert "gpt-oss" not in keys()
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "c")
+    assert "gpt-oss" not in keys()  # hesap numarası da gerekli
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "hesap")
+    assert keys() == ["gemini-flash", "gemini-flash-36", "gpt-oss", "glm-flash", "gemini-lite"]
+    pid = new_project(forge, h)
+    forge.ai.replies = [503, 503, 429, "merhaba"]
+    done = ask(forge, h, pid, "selam")
+    assert done["result"]["assistant_message"]["model"] == "GLM 4.7 Flash"
+    url, body = forge.ai.requests[2]
+    assert url == "https://api.cloudflare.com/client/v4/accounts/hesap/ai/v1/chat/completions"
+    assert body["model"] == "@cf/openai/gpt-oss-120b" and body["max_tokens"] == 24000
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"
