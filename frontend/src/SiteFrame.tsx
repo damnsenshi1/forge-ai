@@ -22,6 +22,7 @@ export function SiteFrame({
       showsHorizontalScrollIndicator={false}
       setSupportMultipleWindows={false}
       allowFileAccess={false}
+      mixedContentMode="compatibility"
       onMessage={(e) => {
         const m = parseMessage(e.nativeEvent.data);
         if (m) onMessage?.(m);

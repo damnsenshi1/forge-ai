@@ -2,7 +2,7 @@
   "expo": {
     "name": "Forge AI",
     "slug": "forge-ai",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "forge",
@@ -22,7 +22,7 @@
       },
       "edgeToEdgeEnabled": true,
       "package": "com.senshilabs.forge",
-      "versionCode": 4
+      "versionCode": 5
     },
     "web": {
       "bundler": "metro",

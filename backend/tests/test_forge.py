@@ -304,6 +304,83 @@ def test_project_kind(forge):
     assert server.project_kind({"main.py"}) == "code"
 
 
+PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+
+def upload(c, h, pid, name):
+    r = c.post(f"/api/projects/{pid}/assets", json={"name": name, "data": PNG}, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_images_become_project_files(forge):
+    import io
+    import zipfile
+    h, other = signup(forge), signup(forge, "b@x.com")
+    pid = new_project(forge, h)
+    logo, photo = upload(forge, h, pid, "Nikfer Logo.png"), upload(forge, h, pid, "1000660342.png")
+    assert [logo["path"], photo["path"]] == ["gorseller/nikfer-logo.png", "gorseller/resim.png"]
+    assert upload(forge, h, pid, "nikfer logo.png")["path"] == "gorseller/nikfer-logo-2.png"
+    assert forge.post(f"/api/projects/{pid}/assets", json={"data": "data:image/png;base64,PHN2Zz4="}, headers=h).status_code == 400
+    assert forge.post(f"/api/projects/{pid}/assets", json={"data": PNG}, headers=other).status_code == 404
+    assert forge.get(logo["url"]).headers["content-type"] == "image/png"
+
+    forge.ai.replies = [SITE + "\n===FILE: gorseller/nikfer-logo.png===\n```\nsahte\n```\n===END FILE==="]
+    done = ask(forge, h, pid, "logomu koy", image_ids=[logo["id"], photo["id"]])
+    parts = forge.ai.requests[-1][1]["messages"][-1]["parts"]
+    assert sum("inline_data" in p for p in parts) == 2
+    assert "- gorseller/nikfer-logo.png" in parts[0]["text"] and parts[1]["text"] == "Attached image gorseller/nikfer-logo.png:"
+    assert [f["path"] for f in done["result"]["files"]] == ["index.html", "README.md"]
+    msg = forge.get(f"/api/projects/{pid}/messages", headers=h).json()[0]
+    assert [i["path"] for i in msg["images"]] == ["gorseller/nikfer-logo.png", "gorseller/resim.png"]
+
+    link = forge.post(f"/api/projects/{pid}/zip", headers=h).json()["path"]
+    z = zipfile.ZipFile(io.BytesIO(forge.get(link).content))
+    assert z.read("gorseller/nikfer-logo.png").startswith(b"\x89PNG")
+    forge.delete(f"/api/projects/{pid}/assets/{photo['id']}", headers=h)
+    assert len(forge.get(f"/api/projects/{pid}/assets", headers=h).json()) == 2
+    forge.delete(f"/api/projects/{pid}", headers=h)
+    assert forge.get(logo["url"]).status_code == 404
+
+
+def test_messages_sent_while_writing_wait_in_line(forge, monkeypatch):
+    import asyncio
+    seen = []
+
+    async def slow(client, m, messages):
+        seen.append(messages)
+        await asyncio.sleep(.25)
+        yield f"cevap {len(seen)}"
+
+    monkeypatch.setattr(llm, "_stream_one", slow)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    say = lambda text: forge.post(f"/api/projects/{pid}/messages", json={"content": text}, headers=h).json()
+    first = say("bir")
+    waiting = [say(x) for x in ("iki", "vazgeç", "üç")]
+    assert not first["user_message"]["queued"] and all(w["user_message"]["queued"] for w in waiting)
+    assert {w["job_id"] for w in waiting} == {first["job_id"]}
+    assert forge.delete(f"/api/messages/{waiting[1]['user_message']['id']}", headers=h).status_code == 200
+    assert forge.get("/api/me", headers=h).json()["used_today"] == 3
+
+    def wait(job_id):
+        for _ in range(300):
+            job = forge.get(f"/api/jobs/{job_id}", headers=h).json()
+            if job["status"] != "pending":
+                return job
+            time.sleep(.01)
+        raise AssertionError("bitmedi")
+
+    second = wait(first["job_id"])["next"]
+    assert second and forge.get(f"/api/projects/{pid}/job", headers=h).json()["job_id"] == second
+    assert wait(second)["next"] is None
+    assert len(seen) == 2 and seen[1][-1]["content"].endswith("# USER MESSAGE\niki\n\nüç")
+    assert "iki" not in str(seen[1][:-1]) and "iki" not in str(seen[0])
+    texts = [m["content"] for m in forge.get(f"/api/projects/{pid}/messages", headers=h).json()]
+    assert texts == ["bir", "cevap 1", "iki", "üç", "cevap 2"]
+    assert forge.delete(f"/api/messages/{first['user_message']['id']}", headers=h).status_code == 409
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"

@@ -4,7 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, type FileEntry, type Project } from "@/src/api";
+import { api, type Asset, type FileEntry, type Project } from "@/src/api";
 import { Composer, emptyDraft, hasContent, type Draft } from "@/src/Composer";
 import { handoff } from "@/src/handoff";
 import { relativeTime, t, useLocale } from "@/src/i18n";
@@ -25,18 +25,18 @@ export default function HomeScreen() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
-  const [last, setLast] = useState<{ project: Project; files: FileEntry[] } | null>(null);
+  const [last, setLast] = useState<{ project: Project; files: FileEntry[]; images: Asset[] } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const project = (await api.listProjects({ archived: false })).find((p) => p.message_count > 0);
-      const files = project?.file_count ? await api.listFiles(project.id) : [];
+      const [files, images] = project?.file_count ? await Promise.all([api.listFiles(project.id), api.listAssets(project.id)]) : [[], []];
       // Aynı proje değişmediyse pencere yeniden yüklenmesin.
       setLast((old) => {
         if (!project) return null;
-        const same = old?.project.id === project.id && old.files.map((f) => f.id + f.created_at + f.content.length).join() === files.map((f) => f.id + f.created_at + f.content.length).join();
-        return { project, files: same ? old.files : files };
+        const same = old?.project.id === project.id && old.images.length === images.length && old.files.map((f) => f.id + f.created_at + f.content.length).join() === files.map((f) => f.id + f.created_at + f.content.length).join();
+        return { project, files: same ? old.files : files, images: same ? old.images : images };
       });
       setLoadErr(null);
     } catch (e: any) {
@@ -109,7 +109,7 @@ export default function HomeScreen() {
             <Text style={s.section}>{t("home.continue")}</Text>
             <View style={s.card}>
               <Pressable testID="last-project" accessibilityRole="button" accessibilityLabel={last.project.title} onPress={() => router.push(`/project/${last.project.id}`)} style={({ pressed }) => pressed && { opacity: 0.85 }}>
-                {shown && <SiteThumb files={last.files} height={210} />}
+                {shown && <SiteThumb files={last.files} images={last.images} height={210} />}
                 <View style={s.cardRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={s.cardTitle} numberOfLines={1}>{last.project.title}</Text>

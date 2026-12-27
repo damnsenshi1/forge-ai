@@ -4,6 +4,7 @@ python tests/sahte_sunucu.py  ->  http://localhost:8011   giriş: a@x.com, isted
 """
 import asyncio
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -51,9 +52,13 @@ Sonraki adımda fiyat listesi ekleyebilirim."""
 
 
 async def sahte(client, m, messages):
-    for i in range(0, len(CEVAP), 40):
+    # Projede resim varsa sayfaya gerçek yoluyla konur.
+    resimler = re.findall(r"^- (gorseller/\S+)$", str(messages[-1]["content"]).replace("\\n", "\n"), re.M)
+    etiket = "".join(f'<img class="logo" src="{r}" height="54">' for r in resimler[:2])
+    cevap = CEVAP.replace("<header>", "<header>" + etiket)
+    for i in range(0, len(cevap), 40):
         await asyncio.sleep(0.12)
-        yield CEVAP[i:i + 40]
+        yield cevap[i:i + 40]
 
 
 server.db = AsyncMongoMockClient()["t"]

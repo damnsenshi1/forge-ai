@@ -59,7 +59,7 @@ const tr: Dict = {
   "chat.placeholder": "Değişiklik iste ya da soru sor…",
   "chat.validating": "Kod inceleniyor…",
   "chat.attach": "Görsel ekle",
-  "chat.attachedImage": "Görsel eklendi",
+  "chat.attachedImage": "Resim eklendi",
   "chat.removeImage": "Görseli kaldır",
   "chat.permissionDenied": "Galeriye erişim izni verilmedi.",
   "chat.filesCount": "{count} dosya oluşturuldu",
@@ -149,6 +149,12 @@ const tr: Dict = {
   "model.glm": "Uzun kod için",
   "model.flint": "Yedek model",
   "model.gemini-lite": "En hızlısı, basit işler için",
+  "chat.maxImages": "Bir mesaja en çok {n} resim ekleyebilirsin.",
+  "chat.uploading": "Resimler yükleniyor…",
+  "chat.queued": "Sırada, bu cevap bitince başlar",
+  "chat.queueCancel": "Sıradan çıkar",
+  "chat.placeholderBusy": "Forge yazarken de mesaj atabilirsin…",
+  "chat.images": "Resimler",
 };
 
 const en: Dict = {
@@ -195,7 +201,7 @@ const en: Dict = {
   "chat.placeholder": "Ask for a change or a question…",
   "chat.validating": "Reviewing code…",
   "chat.attach": "Attach image",
-  "chat.attachedImage": "Image attached",
+  "chat.attachedImage": "Image added",
   "chat.removeImage": "Remove image",
   "chat.permissionDenied": "Photo library permission denied.",
   "chat.filesCount": "{count} files generated",
@@ -282,6 +288,12 @@ const en: Dict = {
   "model.glm": "For long code",
   "model.flint": "Backup model",
   "model.gemini-lite": "Fastest, for simple work",
+  "chat.maxImages": "You can add up to {n} images to a message.",
+  "chat.uploading": "Uploading images…",
+  "chat.queued": "In line, starts after this reply",
+  "chat.queueCancel": "Remove from line",
+  "chat.placeholderBusy": "You can write while Forge works…",
+  "chat.images": "Images",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };

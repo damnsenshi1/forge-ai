@@ -79,6 +79,16 @@ export interface TextAttachment {
   content: string;
 }
 
+/** Projedeki resim. `url` sunucu köküne göredir ve oturum istemez. */
+export interface Asset {
+  id: string;
+  path: string;
+  url: string;
+}
+
+export const assetUrl = (a: Asset) => SERVER + a.url;
+export const siteImages = (list: Asset[]) => list.map((a) => ({ path: a.path, url: assetUrl(a) }));
+
 export interface Message {
   id: string;
   project_id: string;
@@ -86,6 +96,8 @@ export interface Message {
   content: string;
   file_ids: string[];
   image_base64?: string | null;
+  images?: Asset[];
+  queued?: boolean;
   model?: string | null;
   created_at: string;
 }
@@ -120,6 +132,7 @@ export interface JobStatus {
   writing: string[];
   result: SendMessageResult | null;
   error: string | null;
+  next?: string | null;
 }
 
 export const api = {
@@ -156,17 +169,23 @@ export const api = {
   sendMessage: (
     projectId: string,
     content: string,
-    imageBase64?: string | null,
+    imageIds?: string[],
     attachments?: TextAttachment[],
   ) =>
     req<JobStartResponse>(`/projects/${projectId}/messages`, {
       method: 'POST',
       body: JSON.stringify({
         content,
-        image_base64: imageBase64 ?? null,
+        image_ids: imageIds ?? [],
         attachments: attachments ?? [],
       }),
     }),
+  cancelMessage: (messageId: string) => req<{ deleted: string }>(`/messages/${messageId}`, { method: 'DELETE' }),
+  addAsset: (projectId: string, name: string, data: string) =>
+    req<Asset>(`/projects/${projectId}/assets`, { method: 'POST', body: JSON.stringify({ name, data }) }),
+  listAssets: (projectId: string) => req<Asset[]>(`/projects/${projectId}/assets`),
+  deleteAsset: (projectId: string, assetId: string) =>
+    req<{ deleted: string }>(`/projects/${projectId}/assets/${assetId}`, { method: 'DELETE' }),
   activeJob: (projectId: string) => req<{ job_id: string | null }>(`/projects/${projectId}/job`),
   getJob: (jobId: string) => req<JobStatus>(`/jobs/${jobId}`),
 

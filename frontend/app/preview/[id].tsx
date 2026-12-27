@@ -4,7 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api, type FileEntry } from "@/src/api";
+import { api, siteImages, type Asset, type FileEntry } from "@/src/api";
 import { emptyDraft } from "@/src/Composer";
 import { handoff } from "@/src/handoff";
 import { t, useLocale } from "@/src/i18n";
@@ -20,6 +20,7 @@ export default function PreviewScreen() {
   const router = useRouter();
   useLocale();
   const [files, setFiles] = useState<FileEntry[] | null>(null);
+  const [images, setImages] = useState<Asset[]>([]);
   const [page, setPage] = useState<string | null>(null);
   const [desktop, setDesktop] = useState(false);
   const [run, setRun] = useState(0);
@@ -29,7 +30,8 @@ export default function PreviewScreen() {
 
   const load = useCallback(async () => {
     try {
-      const list = await api.listFiles(id);
+      const [list, pictures] = await Promise.all([api.listFiles(id), api.listAssets(id)]);
+      setImages(pictures);
       setFiles(list);
       setPage((p) => (p && list.some((f) => f.path === p) ? p : (pagesOf(list)[0] ?? null)));
       setErr(null);
@@ -43,7 +45,7 @@ export default function PreviewScreen() {
 
   const pages = useMemo(() => pagesOf(files ?? []), [files]);
   const blocked = files && (!page ? t("preview.none") : needsBuild(files, page) ? t("preview.build") : null);
-  const html = useMemo(() => (files && page ? buildPage(files, page, desktop) : ""), [files, page, desktop]);
+  const html = useMemo(() => (files && page ? buildPage(files, page, desktop, siteImages(images)) : ""), [files, page, desktop, images]);
 
   const show = (p: string) => {
     setBroken(null);

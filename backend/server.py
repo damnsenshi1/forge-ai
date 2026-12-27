@@ -6,6 +6,8 @@ ve giriş ister (kök durum yolu ile hesap yolları hariç).
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import io
 import logging
 import os
@@ -33,7 +35,7 @@ from protocol import clean_path, extract_files, local_check, visible_text
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -46,6 +48,8 @@ async def ensure_indexes() -> None:
     await db.messages.create_index([("project_id", 1), ("created_at", 1)])
     await db.files.create_index([("project_id", 1), ("created_at", 1)])
     await db.files.create_index("id")
+    await db.assets.create_index("project_id")
+    await db.assets.create_index("key")
     await db.memories.create_index("user_id")
 
 
@@ -128,7 +132,9 @@ class Message(BaseModel):
     role: str
     content: str
     file_ids: list[str] = []
-    image_base64: Optional[str] = None
+    image_base64: Optional[str] = None  # 2.1 ve öncesinin tek resmi
+    images: list[dict] = []
+    queued: bool = False
     model: Optional[str] = None
     created_at: str = Field(default_factory=_now)
 
@@ -141,7 +147,13 @@ class TextAttachment(BaseModel):
 class MessageCreate(BaseModel):
     content: str = Field(max_length=20_000)
     image_base64: Optional[str] = None
+    image_ids: list[str] = Field(default=[], max_length=8)
     attachments: list[TextAttachment] = Field(default=[], max_length=10)
+
+
+class AssetCreate(BaseModel):
+    name: str = Field(default="", max_length=200)
+    data: str
 
 
 class MemoryEntry(BaseModel):
@@ -242,6 +254,10 @@ If the user attaches an image (UI screenshot, error trace, wireframe, mockup, ph
 - Read any error text, code, or button labels.
 - Reason about layout, colors, spacing, interactions.
 - Reference what you see explicitly in your reply.
+- Every attached image is also saved in the project as a REAL file; its path is written next to it and under PROJECT IMAGES.
+- When the user wants a logo or photo on the page, show that file by its exact path, e.g. <img src="gorseller/logo.png" alt="...">. NEVER redraw, imitate or re-type a logo with SVG, CSS, emoji or text, and never invent image paths.
+- Keep image proportions (object-fit: contain for logos). Do not put a screenshot or error photo on the page unless asked.
+- Never emit image files in ===FILE:=== blocks; they already exist.
 - If the image is a design mockup and the user asks to "build this", enter BUILD MODE and reproduce the UI faithfully.
 
 # STYLE
@@ -284,31 +300,49 @@ def with_attachments(content: str, attachments: list[dict]) -> str:
     return "\n\n".join([content, *(f"# ATTACHED FILE: {a['name']}\n{a['content']}" for a in attachments)])
 
 
-async def build_messages(user_id: str, project_id: str, user_msg: dict) -> list[dict]:
+def merged(turn: list[dict]) -> dict:
+    """Sırada bekleyip birlikte işlenen mesajlar tek istek sayılır."""
+    return {"content": "\n\n".join(m["content"] for m in turn),
+            "attachments": [a for m in turn for a in m.get("attachments") or []],
+            "images": [i for m in turn for i in m.get("images") or []],
+            "old_images": [m["image_base64"] for m in turn if m.get("image_base64")]}
+
+
+async def build_messages(user_id: str, project_id: str, turn: list[dict]) -> list[dict]:
     memories = await db.memories.find({"user_id": user_id, "enabled": True}).sort("created_at", 1).to_list(200)
     system = SYSTEM_PROMPT
     if memories:
         system += ("\n\n# USER MEMORY\nFacts and preferences the user asked you to remember. Apply them silently:\n"
                    + "\n".join(f"- {m['content']}" for m in memories))
 
-    docs = await db.messages.find({"project_id": project_id, "id": {"$ne": user_msg["id"]}}).sort("created_at", -1).to_list(40)
+    query = {"project_id": project_id, "id": {"$nin": [m["id"] for m in turn]}, "queued": {"$ne": True}}
+    docs = await db.messages.find(query).sort("created_at", -1).to_list(40)
     history, size = [], 0
     for d in docs:
         text = with_attachments(d["content"], d.get("attachments") or []) if d["role"] == "user" else d["content"]
+        if d.get("images"):
+            text += "\n\n(attached images: " + ", ".join(i["path"] for i in d["images"]) + ")"
         size += len(text)
         if size > MAX_HISTORY:
             break
         history.append({"role": d["role"], "content": text})
     history.reverse()
 
+    now = merged(turn)
+    assets = await db.assets.find({"project_id": project_id}, {"_id": 0, "path": 1}).sort("created_at", 1).to_list(200)
     text = "\n\n".join(x for x in [
         files_block(await latest_files(project_id)),
-        "# USER MESSAGE\n" + with_attachments(user_msg["content"], user_msg.get("attachments") or []),
+        "# PROJECT IMAGES\nReal files you can use by path:\n" + "\n".join(f"- {a['path']}" for a in assets) if assets else "",
+        "# USER MESSAGE\n" + with_attachments(now["content"], now["attachments"]),
     ] if x)
-    content: Any = text
-    if user_msg.get("image_base64"):
-        content = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": user_msg["image_base64"]}}]
-    return [{"role": "system", "content": system}, *history, {"role": "user", "content": content}]
+    parts: list[dict] = [{"type": "text", "text": text}]
+    for image in now["images"]:
+        doc = await db.assets.find_one({"id": image["id"], "project_id": project_id})
+        if doc:
+            parts += [{"type": "text", "text": f"Attached image {doc['path']}:"},
+                      {"type": "image_url", "image_url": {"url": f"data:{doc['mime']};base64,{base64.b64encode(doc['data']).decode()}"}}]
+    parts += [{"type": "image_url", "image_url": {"url": u}} for u in now["old_images"]]
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": parts if len(parts) > 1 else text}]
 
 
 def data_uri(image: Optional[str]) -> Optional[str]:
@@ -336,14 +370,43 @@ def _sweep_jobs() -> None:
         JOBS.pop(k, None)
 
 
-async def run_job(job: dict, user_id: str, project: dict, user_msg: dict) -> None:
+LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _pending(project_id: str, but: str = "") -> Optional[str]:
+    return next((j["id"] for j in JOBS.values() if j["project_id"] == project_id and j["status"] == "pending" and j["id"] != but), None)
+
+
+async def start_queued(user_id: str, project_id: str, but: str = "") -> Optional[str]:
+    """Süren iş varsa onun kimliğini, yoksa sıradaki mesajlarla başlatılan yeni işinkini döner."""
+    async with LOCKS.setdefault(project_id, asyncio.Lock()):
+        if running := _pending(project_id, but):
+            return running
+        project = await db.projects.find_one({"id": project_id, "user_id": user_id}, {"_id": 0})
+        turn = await db.messages.find({"project_id": project_id, "queued": True}, {"_id": 0}).sort("created_at", 1).to_list(20)
+        if not project or not turn:
+            return None
+        for m in turn:  # sohbette önceki cevabın altında dursunlar
+            m.update(queued=False, created_at=_now())
+            await db.messages.update_one({"id": m["id"]}, {"$set": {"queued": False, "created_at": m["created_at"]}})
+        job = {"id": _id(), "project_id": project_id, "user_id": user_id, "status": "pending", "phase": "generating",
+               "partial": "", "writing": [], "result": None, "error": None, "next": None, "t": time.time()}
+        JOBS[job["id"]] = job
+        task = asyncio.create_task(run_job(job, user_id, project, turn))
+        TASKS.add(task)
+        task.add_done_callback(TASKS.discard)
+        return job["id"]
+
+
+async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> None:
+    end: dict[str, Any] = {}
     pid = project["id"]
     try:
         def on_text(text: str) -> None:
             job["partial"], job["writing"] = visible_text(text)
 
-        messages = await build_messages(user_id, pid, user_msg)
-        vision = bool(user_msg.get("image_base64"))
+        messages = await build_messages(user_id, pid, turn)
+        vision = any(m.get("images") or m.get("image_base64") for m in turn)
         raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision)
         deletes = [p for p in (clean_path(x) for x in DELETE_RE.findall(raw)) if p]
         prose, files, broken = extract_files(DELETE_RE.sub("", raw))
@@ -371,6 +434,11 @@ async def run_job(job: dict, user_id: str, project: dict, user_msg: dict) -> Non
         if not await db.projects.find_one({"id": pid, "user_id": user_id}):
             raise llm.LlmError("Proje silindi.")
 
+        images = {a["path"] for a in await db.assets.find({"project_id": pid}, {"path": 1}).to_list(200)}
+        files = [f for f in files if f["path"] not in images]
+        if gone := [p for p in deletes if p in images]:
+            await db.assets.delete_many({"project_id": pid, "path": {"$in": gone}})
+
         answer = Message(project_id=pid, role="assistant", content=prose.strip() or "Dosyalar hazır.", model=used.label)
         entries = [FileEntry(project_id=pid, message_id=answer.id, **f) for f in files]
         docs = [e.model_dump() for e in entries]
@@ -383,22 +451,27 @@ async def run_job(job: dict, user_id: str, project: dict, user_msg: dict) -> Non
         await db.messages.insert_one(answer.model_dump())
         await db.projects.update_one({"id": pid}, {
             "$set": {"updated_at": _now(), "file_count": len(await latest_files(pid))}, "$inc": {"message_count": 1}})
-        job.update(status="done", phase="done", partial="", result={
-            "user_message": Message(**user_msg).model_dump(),
+        end = dict(status="done", phase="done", partial="", result={
+            "user_message": Message(**turn[-1]).model_dump(),
             "assistant_message": answer.model_dump(),
             "files": [e.model_dump() for e in entries],
         })
     except llm.LlmError as e:
-        job.update(status="error", phase="error", error=str(e))
+        end = dict(status="error", phase="error", error=str(e))
     except Exception:
         log.exception("üretim başarısız")
-        job.update(status="error", phase="error", error="Beklenmeyen bir hata oldu. Tekrar dene.")
-    finally:
-        job["t"] = time.time()
+        end = dict(status="error", phase="error", error="Beklenmeyen bir hata oldu. Tekrar dene.")
+    # Bu sırada yazılanlar hemen işlenir; istemci "next" ile izlemeyi sürdürür.
+    follow = None
+    try:
+        follow = await start_queued(user_id, pid, but=job["id"])
+    except Exception:
+        log.exception("sıradaki mesaj başlatılamadı")
+    job.update(end, next=follow, t=time.time())
 
 
 def public_job(job: dict) -> dict:
-    return {k: job[k] for k in ("id", "project_id", "status", "phase", "partial", "writing", "result", "error")}
+    return {k: job[k] for k in ("id", "project_id", "status", "phase", "partial", "writing", "result", "error", "next")}
 
 
 # ---------------------------------------------------------------- Kullanım sınırı
@@ -529,6 +602,7 @@ async def delete_project(project_id: str, user: dict = User):
     await db.projects.delete_one({"id": project_id})
     await db.messages.delete_many({"project_id": project_id})
     await db.files.delete_many({"project_id": project_id})
+    await db.assets.delete_many({"project_id": project_id})
     return {"deleted": project_id}
 
 
@@ -540,42 +614,131 @@ async def list_messages(project_id: str, user: dict = User):
 
 @api.post("/projects/{project_id}/messages")
 async def send_message(project_id: str, body: MessageCreate, user: dict = User):
-    """Üretimi arka planda başlatır; istemci /jobs/{id} ile izler."""
+    """Üretimi arka planda başlatır; istemci /jobs/{id} ile izler. Cevap yazılırken gelen mesaj sıraya girer."""
     project = await own_project(project_id, user)
     text = body.content.strip()
     if not text:
         raise HTTPException(400, "Mesaj boş.")
     image = data_uri(body.image_base64)
     _sweep_jobs()
-    if any(j["project_id"] == project_id and j["status"] == "pending" for j in JOBS.values()):
-        raise HTTPException(409, "Bu projede bir cevap zaten yazılıyor.")
-    job = {"id": _id(), "project_id": project_id, "user_id": user["id"], "status": "pending", "phase": "generating",
-           "partial": "", "writing": [], "result": None, "error": None, "t": time.time()}
-    JOBS[job["id"]] = job
+    if await db.messages.count_documents({"project_id": project_id, "queued": True}) >= 10:
+        raise HTTPException(409, "Sırada çok mesaj var. Cevabın bitmesini bekle.")
+    images = []
+    for asset_id in body.image_ids:
+        doc = await db.assets.find_one({"id": asset_id, "project_id": project_id})
+        if not doc:
+            raise HTTPException(400, "Resim bulunamadı. Yeniden ekle.")
+        images.append(public_asset(doc))
+    await spend(user["id"])
+    msg = Message(project_id=project_id, role="user", content=text, image_base64=image, images=images, queued=True).model_dump()
+    msg["attachments"] = [{"name": a.name, "content": a.content[:60_000]} for a in body.attachments]
+    await db.messages.insert_one(dict(msg))
+    updates: dict[str, Any] = {"updated_at": _now()}
+    if not project["message_count"]:
+        updates["title"] = text[:60].replace("\n", " ").strip()
+    await db.projects.update_one({"id": project_id}, {"$set": updates, "$inc": {"message_count": 1}})
+    job_id = await start_queued(user["id"], project_id)
+    now = await db.messages.find_one({"id": msg["id"]}, {"_id": 0})
+    return {"job_id": job_id, "user_message": Message(**(now or msg)).model_dump()}
+
+
+@api.delete("/messages/{message_id}")
+async def cancel_message(message_id: str, user: dict = User):
+    """Yalnız sırada bekleyen mesaj geri alınabilir."""
+    msg = await db.messages.find_one({"id": message_id})
+    if not msg:
+        raise HTTPException(404, "Mesaj bulunamadı.")
+    await own_project(msg["project_id"], user)
+    async with LOCKS.setdefault(msg["project_id"], asyncio.Lock()):
+        done = await db.messages.delete_one({"id": message_id, "queued": True})
+    if not done.deleted_count:
+        raise HTTPException(409, "Forge bu mesajı işlemeye başladı.")
+    await db.projects.update_one({"id": msg["project_id"]}, {"$inc": {"message_count": -1}})
+    await db.usage.update_one({"_id": f"{user['id']}:{_day()}", "count": {"$gt": 0}}, {"$inc": {"count": -1}})
+    return {"deleted": message_id}
+
+
+# ---- Resimler: projenin gerçek dosyaları
+MAX_ASSETS = 60
+MAX_ASSET = 5_000_000
+
+
+def image_type(data: bytes) -> Optional[tuple[str, str]]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def plain_name(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.replace("ı", "i")).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()[:40].strip("-")
+
+
+def public_asset(doc: dict) -> dict:
+    return {"id": doc["id"], "path": doc["path"], "url": f"/api/asset/{doc['key']}"}
+
+
+@api.post("/projects/{project_id}/assets")
+async def add_asset(project_id: str, body: AssetCreate, user: dict = User):
+    await own_project(project_id, user)
     try:
-        await spend(user["id"])
-        msg = Message(project_id=project_id, role="user", content=text, image_base64=image).model_dump()
-        msg["attachments"] = [{"name": a.name, "content": a.content[:60_000]} for a in body.attachments]
-        await db.messages.insert_one(dict(msg))
-        updates: dict[str, Any] = {"updated_at": _now()}
-        if not project["message_count"]:
-            updates["title"] = text[:60].replace("\n", " ").strip()
-        await db.projects.update_one({"id": project_id}, {"$set": updates, "$inc": {"message_count": 1}})
-    except BaseException:
-        JOBS.pop(job["id"], None)
-        raise
-    task = asyncio.create_task(run_job(job, user["id"], project, msg))
-    TASKS.add(task)
-    task.add_done_callback(TASKS.discard)
-    return {"job_id": job["id"], "user_message": Message(**msg).model_dump()}
+        data = base64.b64decode(body.data.split(",", 1)[-1], validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "Resim okunamadı.")
+    kind = image_type(data)
+    if not kind:
+        raise HTTPException(400, "Bu resim türü desteklenmiyor.")
+    if len(data) > MAX_ASSET:
+        raise HTTPException(413, "Resim çok büyük. Daha küçük bir resim seç.")
+    taken = {a["path"] for a in await db.assets.find({"project_id": project_id}, {"path": 1}).to_list(200)}
+    if len(taken) >= MAX_ASSETS:
+        raise HTTPException(400, f"Bir projede en çok {MAX_ASSETS} resim olabilir.")
+    name = plain_name(body.name.rsplit(".", 1)[0])
+    if not re.search(r"[a-z]{3}", name):  # telefonun verdiği "1000660342" gibi adlar bir şey anlatmaz
+        name = "resim"
+    n, path = 1, f"gorseller/{name}.{kind[1]}"
+    while path in taken:
+        n += 1
+        path = f"gorseller/{name}-{n}.{kind[1]}"
+    # Önizleme resmi oturumsuz yükler; bu yüzden adres tahmin edilemez.
+    doc = {"id": _id(), "key": secrets.token_urlsafe(24), "project_id": project_id, "path": path, "mime": kind[0],
+           "data": data, "created_at": _now()}
+    await db.assets.insert_one(dict(doc))
+    return public_asset(doc)
+
+
+@api.get("/projects/{project_id}/assets")
+async def list_assets(project_id: str, user: dict = User):
+    await own_project(project_id, user)
+    docs = await db.assets.find({"project_id": project_id}, {"_id": 0, "data": 0}).sort("created_at", 1).to_list(200)
+    return [public_asset(d) for d in docs]
+
+
+@api.delete("/projects/{project_id}/assets/{asset_id}")
+async def delete_asset(project_id: str, asset_id: str, user: dict = User):
+    await own_project(project_id, user)
+    await db.assets.delete_one({"id": asset_id, "project_id": project_id})
+    return {"deleted": asset_id}
+
+
+@api.get("/asset/{key}")
+async def asset_file(key: str):
+    doc = await db.assets.find_one({"key": key})
+    if not doc:
+        raise HTTPException(404, "Resim bulunamadı.")
+    return Response(bytes(doc["data"]), media_type=doc["mime"],
+                    headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
 
 
 @api.get("/projects/{project_id}/job")
 async def active_job(project_id: str, user: dict = User):
     """Ekran kapanıp açılınca süren işe yeniden bağlanmak için."""
     await own_project(project_id, user)
-    job = next((j for j in JOBS.values() if j["project_id"] == project_id and j["status"] == "pending"), None)
-    return {"job_id": job["id"] if job else None}
+    return {"job_id": await start_queued(user["id"], project_id)}
 
 
 @api.get("/jobs/{job_id}")
@@ -605,8 +768,7 @@ async def zip_link(project_id: str, user: dict = User):
     now = time.time()
     for k in [k for k, v in ZIP_LINKS.items() if v[2] < now]:
         ZIP_LINKS.pop(k, None)
-    plain = unicodedata.normalize("NFKD", project["title"].replace("ı", "i")).encode("ascii", "ignore").decode()
-    name = (re.sub(r"[^A-Za-z0-9]+", "-", plain).strip("-").lower()[:40].strip("-") or "proje") + ".zip"
+    name = (plain_name(project["title"]) or "proje") + ".zip"
     token = secrets.token_urlsafe(24)
     ZIP_LINKS[token] = (project_id, name, now + ZIP_TTL)
     return {"path": f"/api/zip/{token}/{name}", "name": name}
@@ -621,6 +783,8 @@ async def zip_file(token: str, name: str):
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in await latest_files(project_id):
             z.writestr(f["path"], f["content"])
+        async for a in db.assets.find({"project_id": project_id}):
+            z.writestr(a["path"], bytes(a["data"]))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{real}"', "Cache-Control": "no-store"})
 

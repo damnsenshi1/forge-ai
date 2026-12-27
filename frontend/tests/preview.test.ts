@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildPage, canOpen, needsBuild, pageFor, pagesOf, parseMessage, resolvePath } from "../src/preview.ts";
+import { buildPage, canOpen, needsBuild, pageFor, pagesOf, parseMessage, resolvePath, linkImages } from "../src/preview.ts";
 
 const files = [
   { path: "hakkimizda.html", content: "<p>Hakkımızda</p>" },
@@ -49,6 +49,16 @@ test("sayfalar ve bağlantılar", () => {
 test("derleme isteyen proje ayırt edilir", () => {
   assert.ok(needsBuild([{ path: "index.html", content: '<script type="module" src="/src/main.tsx"></script>' }], "index.html"));
   assert.ok(!needsBuild(files, "index.html"));
+});
+
+test("proje resimleri her yerde bulunur", () => {
+  const img = [{ path: "gorseller/logo.png", url: "https://s/api/asset/k" }, { path: "gorseller/logo-2.png", url: "https://s/api/asset/m" }];
+  const h = linkImages(`<img src="gorseller/logo.png"><img src='./gorseller/logo-2.png'><img src=/gorseller/logo.png>
+a{background:url(../gorseller/logo.png)} var x="gorseller/logo.png"; <p>gorseller/logo.png dosyası</p> <img src="baska/gorseller/logo.png">`, img);
+  assert.equal(h.match(/asset\/k/g)?.length, 4);
+  assert.equal(h.match(/asset\/m/g)?.length, 1);
+  assert.ok(h.includes("<p>gorseller/logo.png dosyası") && h.includes("baska/gorseller/logo.png"));
+  assert.ok(buildPage([{ path: "index.html", content: '<img src="gorseller/logo.png">' }], "index.html", false, img).includes("asset/k"));
 });
 
 test("sayfadan gelen mesajlar denetlenir", () => {

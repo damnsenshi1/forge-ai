@@ -8,8 +8,8 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 
-import { api, ApiError, type FileEntry, type JobStatus, type Message, type ModelInfo, type Project } from "@/src/api";
-import { Composer, emptyDraft, hasContent, type Draft } from "@/src/Composer";
+import { api, ApiError, assetUrl, type Asset, type FileEntry, type JobStatus, type Message, type ModelInfo, type Project } from "@/src/api";
+import { Composer, emptyDraft, hasContent, type Draft, type DraftImage } from "@/src/Composer";
 import { handoff } from "@/src/handoff";
 import { t, useLocale } from "@/src/i18n";
 import { Mark } from "@/src/Mark";
@@ -39,6 +39,7 @@ export default function ChatScreen() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<Record<string, FileEntry>>({});
+  const [images, setImages] = useState<Asset[]>([]);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [sheet, setSheet] = useState<"model" | "files" | "menu" | "delete" | null>(null);
@@ -46,7 +47,11 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [job, setJob] = useState<JobStatus | null>(null);
   const alive = useRef(true);
-  const following = useRef(false);
+  const following = useRef<string | null>(null);
+  const upcoming = useRef<string | null>(null);
+  // Mesajlar yazıldığı sırayla gider; ilki resim yüklerken ikincisi öne geçmez.
+  const line = useRef<Promise<void>>(Promise.resolve());
+  const [posting, setPosting] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const inputRef = useRef<TextInput>(null);
@@ -54,13 +59,16 @@ export default function ChatScreen() {
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      const [p, msgs, fs] = await Promise.all([
+      const [p, msgs, fs, pictures] = await Promise.all([
         api.getProject(id),
         api.listMessages(id),
         api.listFiles(id),
+        api.listAssets(id),
       ]);
       setProject(p);
-      setMessages(msgs);
+      setImages(pictures);
+      // Henüz sunucuya ulaşmamış mesajlar ekranda kalır.
+      setMessages((prev) => [...msgs, ...prev.filter((m) => m.id.startsWith("local-"))]);
       const map: Record<string, FileEntry> = {};
       for (const f of fs) map[f.id] = f;
       setFiles(map);
@@ -78,39 +86,48 @@ export default function ChatScreen() {
     return () => { alive.current = false; };
   }, []);
 
-  /** İşi bitene kadar izler; kısa internet kesintilerinde vazgeçmez. */
-  const follow = useCallback(async (jobId: string) => {
-    if (following.current) return;
-    following.current = true;
+  /** İşi ve arkasında sıraya giren işleri bitene kadar izler; kısa internet kesintilerinde vazgeçmez. */
+  const follow = useCallback(async (first: string) => {
+    if (following.current) {
+      if (following.current !== first) upcoming.current = first;
+      return;
+    }
     setSending(true);
-    let misses = 0;
+    let jobId: string | null = first;
     try {
-      while (alive.current) {
-        let j: JobStatus;
-        try {
-          j = await api.getJob(jobId);
-          misses = 0;
-        } catch (e) {
-          if (e instanceof ApiError && e.status === 404) throw new Error(t("errors.jobLost"));
-          if (e instanceof ApiError && e.status === 401) return;
-          if (++misses > 8) throw e;
-          await new Promise((r) => setTimeout(r, 2500));
-          continue;
+      while (jobId && alive.current) {
+        following.current = jobId;
+        upcoming.current = null;
+        let misses = 0;
+        let j: JobStatus | null = null;
+        while (alive.current) {
+          try {
+            j = await api.getJob(jobId);
+            misses = 0;
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 404) throw new Error(t("errors.jobLost"));
+            if (e instanceof ApiError && e.status === 401) return;
+            if (++misses > 8) throw e;
+            await new Promise((r) => setTimeout(r, 2500));
+            continue;
+          }
+          if (j.status !== "pending") break;
+          setJob(j);
+          await new Promise((r) => setTimeout(r, 1000));
         }
-        setJob(j);
-        if (j.status === "error") throw new Error(j.error ?? t("errors.sendFailed"));
-        if (j.status === "done") {
-          await load();
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 1000));
+        if (!j || !alive.current) return;
+        const good = j.status === "done";
+        if (!good) setErr(j.error ?? t("errors.sendFailed"));
+        await load();
+        setJob(null);
+        Haptics.notificationAsync(good ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error).catch(() => {});
+        jobId = j.next ?? upcoming.current;
       }
     } catch (e: any) {
       setErr(e?.message ?? t("errors.sendFailed"));
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
-      following.current = false;
+      following.current = null;
       setSending(false);
       setJob(null);
     }
@@ -137,37 +154,49 @@ export default function ChatScreen() {
     }
   };
 
-  const send = async (d: Draft) => {
-    if (!id || sending || !hasContent(d)) return;
-    setSending(true);
+  const send = (d: Draft) => {
+    if (!id || !hasContent(d)) return;
     setErr(null);
     setDraft(emptyDraft);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
     // Mesaj sunucuyu beklemeden ekranda görünür.
-    const shown: Message = {
-      id: `local-${Date.now()}`,
-      project_id: id,
-      role: "user",
-      content: d.text.trim() || t(d.image ? "chat.attachedImage" : "chat.attachedFile"),
-      file_ids: [],
-      image_base64: d.image ? `data:${d.image.mime};base64,${d.image.b64}` : null,
-      created_at: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, shown]);
+    const local = `local-${Date.now()}-${Math.random()}`;
+    const content = d.text.trim() || t(d.images.length ? "chat.attachedImage" : "chat.attachedFile");
+    setMessages((prev) => [...prev, {
+      id: local, project_id: id, role: "user", content, file_ids: [], queued: !!following.current, created_at: new Date().toISOString(),
+      images: d.images.map((x, i) => ({ id: `${local}-${i}`, path: "", url: x.uri })),
+    }]);
+    setPosting((n) => n + 1);
+    line.current = line.current.then(() => post(d, content, local)).finally(() => setPosting((n) => n - 1));
+  };
 
+  const post = async (d: Draft, content: string, local: string) => {
+    const images: DraftImage[] = [...d.images];
     try {
-      const { job_id, user_message } = await api.sendMessage(id, shown.content, shown.image_base64, d.files);
-      setMessages((prev) => [...prev.filter((m) => m.id !== shown.id), user_message]);
-      await follow(job_id);
+      for (let i = 0; i < images.length; i++) {
+        images[i] = { ...images[i], asset: images[i].asset ?? await api.addAsset(id, images[i].name, images[i].data) };
+      }
+      const { job_id, user_message } = await api.sendMessage(id, content, images.map((x) => x.asset!.id), d.files);
+      setMessages((prev) => [...prev.filter((m) => m.id !== local && m.id !== user_message.id), user_message]);
+      void follow(job_id);
     } catch (e: any) {
-      // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur.
+      // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur, yeni yazılanın önüne.
       setErr(e?.message ?? t("errors.sendFailed"));
-      setMessages((prev) => prev.filter((m) => m.id !== shown.id));
-      setDraft(d);
+      setMessages((prev) => prev.filter((m) => m.id !== local));
+      setDraft((now) => ({
+        text: [d.text, now.text].filter((x) => x.trim()).join("\n\n"), images: [...images, ...now.images], files: [...d.files, ...now.files],
+      }));
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-    } finally {
-      setSending(false);
+    }
+  };
+
+  const cancelQueued = async (m: Message) => {
+    try {
+      await api.cancelMessage(m.id);
+      setMessages((prev) => prev.filter((x) => x.id !== m.id));
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     }
   };
 
@@ -176,7 +205,7 @@ export default function ChatScreen() {
     if (loading || !id) return;
     const h = handoff.take(id);
     if (!h) return;
-    if (h.send) void send(h.draft);
+    if (h.send) send(h.draft);
     else {
       setDraft(h.draft);
       setTimeout(() => inputRef.current?.focus(), 300);
@@ -198,6 +227,8 @@ export default function ChatScreen() {
   const site = useMemo(() => canPreview(all), [all]);
   // Canlı pencere yalnız dosya yazan son cevapta durur.
   const lastWithFiles = messages.findLast((m) => m.role === "assistant" && m.file_ids?.some((f) => files[f]))?.id;
+  const busy = sending || posting > 0;
+  const waiting = messages.filter((m) => m.queued);
   const openPreview = () => router.push(`/preview/${id}`);
 
   return (
@@ -238,6 +269,17 @@ export default function ChatScreen() {
             onPress={() => { setSheet(null); router.push(`/file/${f.id}`); }}
           />
         ))}
+        {images.length > 0 && <Text style={s.sheetLabel}>{t("chat.images")}</Text>}
+        {images.map((a) => (
+          <View key={a.id} style={s.asset}>
+            <Image source={{ uri: assetUrl(a) }} style={s.assetThumb} resizeMode="contain" />
+            <Text style={s.filePath} numberOfLines={1}>{a.path.split("/").pop()}</Text>
+            <IconButton
+              icon="trash-outline" label={t("common.delete")} testID={`delete-asset-${a.id}`}
+              onPress={() => attempt(async () => { await api.deleteAsset(id, a.id); setImages((prev) => prev.filter((x) => x.id !== a.id)); })}
+            />
+          </View>
+        ))}
       </Sheet>
       <ConfirmSheet
         open={sheet === "delete"} onClose={() => setSheet(null)} text={t("chats.deleteConfirm", { title: project?.title ?? "" })}
@@ -252,7 +294,7 @@ export default function ChatScreen() {
             ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={s.list}
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
           >
-            {messages.length === 0 && !sending && (
+            {messages.length === 0 && !busy && (
               <View style={s.intro}>
                 <Mark size={34} />
                 <Text style={s.introTitle}>{t("chat.startTitle")}</Text>
@@ -260,28 +302,31 @@ export default function ChatScreen() {
               </View>
             )}
 
-            {messages.map((m) => m.role === "user" ? (
+            {messages.filter((m) => !m.queued).map((m) => m.role === "user" ? (
               <UserBubble key={m.id} message={m} />
             ) : (
               <Reply key={m.id} text={m.content}>
                 <FileCard
                   files={(m.file_ids ?? []).map((f) => files[f]).filter(Boolean)}
-                  site={site && m.id === lastWithFiles ? all : null}
+                  site={site && m.id === lastWithFiles ? all : null} images={images}
                   last={m.id === lastWithFiles}
                   onOpen={(f) => router.push(`/file/${f}`)} onAll={() => setSheet("files")} onPreview={openPreview} onZip={() => attempt(() => downloadZip(id))}
                 />
               </Reply>
             ))}
 
-            {sending && <Thinking job={job} />}
+            {busy && <Thinking key={following.current ?? "ilk"} job={job} uploading={!sending && messages.some((m) => m.id.startsWith("local-") && !!m.images?.length)} />}
+            {waiting.map((m) => (
+              <UserBubble key={m.id} message={m} onCancel={m.id.startsWith("local-") ? undefined : () => cancelQueued(m)} />
+            ))}
             {err && <ErrorBox text={err} testID="chat-error" />}
           </ScrollView>
         )}
 
         <View style={{ paddingHorizontal: 12, paddingTop: 6, paddingBottom: keyboard ? 10 : Math.max(insets.bottom, 8) + 4 }}>
           <Composer
-            value={draft} onChange={setDraft} onSubmit={() => send(draft)} onError={setErr} locked={sending || loading}
-            placeholder={t("chat.placeholder")} inputRef={inputRef}
+            value={draft} onChange={setDraft} onSubmit={() => send(draft)} onError={setErr} locked={loading}
+            placeholder={t(busy ? "chat.placeholderBusy" : "chat.placeholder")} inputRef={inputRef}
           />
         </View>
       </KeyboardAvoidingView>
@@ -289,14 +334,35 @@ export default function ChatScreen() {
   );
 }
 
-function UserBubble({ message: m }: { message: Message }) {
-  const image = m.image_base64;
+function UserBubble({ message: m, onCancel }: { message: Message; onCancel?: () => void }) {
+  const old = m.image_base64;
+  const pictures = [
+    ...(old ? [old.startsWith("data:") ? old : `data:image/jpeg;base64,${old}`] : []),
+    ...(m.images ?? []).map((a) => (a.url.startsWith("/api/") ? assetUrl(a) : a.url)),
+  ];
   return (
-    <View style={s.user}>
-      {!!image && (
-        <Image testID="bubble-image" source={{ uri: image.startsWith("data:") ? image : `data:image/jpeg;base64,${image}` }} style={s.userImage} resizeMode="cover" />
+    <View style={{ alignItems: "flex-end", gap: 6 }}>
+      <View style={[s.user, m.queued && { opacity: 0.6 }]}>
+        {pictures.length > 0 && (
+          <View style={s.pictures}>
+            {pictures.map((uri, i) => (
+              <Image key={i} testID="bubble-image" source={{ uri }} style={pictures.length === 1 ? s.picture : s.pictureSmall} resizeMode="cover" />
+            ))}
+          </View>
+        )}
+        <Text selectable style={s.userText}>{m.content}</Text>
+      </View>
+      {m.queued && (
+        <View style={s.queued} testID="queued">
+          <Ionicons name="time-outline" size={15} color={theme.color.textDim} />
+          <Text style={s.queuedText}>{t("chat.queued")}</Text>
+          {onCancel && (
+            <Pressable testID="queue-cancel" accessibilityRole="button" onPress={onCancel} hitSlop={12}>
+              <Text style={[s.queuedText, { color: theme.color.text, fontFamily: theme.font.strong }]}>{t("chat.queueCancel")}</Text>
+            </Pressable>
+          )}
+        </View>
       )}
-      <Text selectable style={s.userText}>{m.content}</Text>
     </View>
   );
 }
@@ -322,13 +388,13 @@ function Reply({ text, children }: { text: string; children?: React.ReactNode })
 }
 
 /** Cevap yazılırken: gelen yazı ve ne yapıldığı. */
-function Thinking({ job }: { job: JobStatus | null }) {
+function Thinking({ job, uploading }: { job: JobStatus | null; uploading: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => setSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, []);
-  const doing = job?.phase === "validating" ? t("chat.validating")
+  const doing = uploading ? t("chat.uploading") : job?.phase === "validating" ? t("chat.validating")
     : job?.writing.length ? t("chat.writing", { file: job.writing[job.writing.length - 1] })
       : t("chat.thinking");
   return (
@@ -344,9 +410,9 @@ function Thinking({ job }: { job: JobStatus | null }) {
 }
 
 function FileCard({
-  files, site, last, onOpen, onAll, onPreview, onZip,
+  files, site, images, last, onOpen, onAll, onPreview, onZip,
 }: {
-  files: FileEntry[]; site: FileEntry[] | null; last: boolean;
+  files: FileEntry[]; site: FileEntry[] | null; images: Asset[]; last: boolean;
   onOpen: (id: string) => void; onAll: () => void; onPreview: () => void; onZip: () => void;
 }) {
   if (!files.length) return null;
@@ -355,7 +421,7 @@ function FileCard({
     <View style={s.card}>
       {site && (
         <Pressable onPress={onPreview} accessibilityRole="button" accessibilityLabel={t("preview.open")} testID="card-thumb">
-          <SiteThumb files={site} height={170} />
+          <SiteThumb files={site} images={images} height={170} />
         </Pressable>
       )}
       {shown.map((f, i) => (
@@ -406,8 +472,15 @@ const s = StyleSheet.create({
   intro: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, paddingHorizontal: 20 },
   introTitle: { color: theme.color.text, fontFamily: theme.font.title, fontSize: 21, marginTop: 8 },
   introText: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24, textAlign: "center", maxWidth: 310 },
-  user: { alignSelf: "flex-end", maxWidth: "86%", backgroundColor: theme.color.surface3, borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
-  userImage: { width: 220, height: 160, borderRadius: theme.radius.md, maxWidth: "100%" },
+  user: { maxWidth: "86%", backgroundColor: theme.color.surface3, borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
+  pictures: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  picture: { width: 220, height: 160, borderRadius: theme.radius.md, maxWidth: "100%", backgroundColor: theme.color.surface4 },
+  pictureSmall: { width: 88, height: 88, borderRadius: theme.radius.md, backgroundColor: theme.color.surface4 },
+  queued: { flexDirection: "row", alignItems: "center", gap: 6 },
+  queuedText: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 13.5 },
+  sheetLabel: { color: theme.color.textDim, fontFamily: theme.font.strong, fontSize: 14, paddingHorizontal: 12, paddingTop: 14, paddingBottom: 6 },
+  asset: { flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 12, minHeight: 60 },
+  assetThumb: { width: 46, height: 46, borderRadius: theme.radius.sm, backgroundColor: theme.color.surface4 },
   userText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24 },
   author: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 28 },
   authorText: { flex: 1, color: theme.color.text, fontFamily: theme.font.strong, fontSize: 15 },

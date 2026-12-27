@@ -1,5 +1,6 @@
 /** Projedeki dosyalardan tek parça, uygulama içinde açılabilen bir sayfa kurar. */
 export type SiteFile = { path: string; content: string };
+export type SiteImage = { path: string; url: string };
 export type FrameMessage = { k: "nav" | "open" | "err"; v: string };
 
 const HTML = /\.html?$/i;
@@ -71,7 +72,16 @@ var t=id&&id!=="top"?document.getElementById(id):document.documentElement;if(t)t
 send(/^([a-z][a-z0-9+.-]*:|\\/\\/)/i.test(h)?"open":"nav",h)});
 })();</script>`;
 
-export function buildPage(files: SiteFile[], page: string, desktop = false): string {
+/** Sayfadaki resim yollarını sunucudaki tam adresleriyle değiştirir (HTML, CSS ve betik içinde). */
+export function linkImages(html: string, images: SiteImage[]): string {
+  for (const img of images) {
+    const path = img.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    html = html.replace(new RegExp(`(["'\`(=,]\\s*)(?:\\.{0,2}/)*${path}(?=["'\`)?#\\s,>])`, "g"), (_, before: string) => before + img.url);
+  }
+  return html;
+}
+
+export function buildPage(files: SiteFile[], page: string, desktop = false, images: SiteImage[] = []): string {
   let html = files.find((f) => f.path === page)?.content ?? "";
   const late: string[] = [];
 
@@ -95,9 +105,11 @@ export function buildPage(files: SiteFile[], page: string, desktop = false): str
     const svg = src && /\.svg$/i.test(src) ? find(files, page, src) : undefined;
     return svg && src ? tag.replace(src, () => `data:image/svg+xml,${encodeURIComponent(svg.content).replace(/'/g, "%27")}`) : tag;
   });
+  html = linkImages(html, images);
   if (late.length) {
     const at = html.toLowerCase().lastIndexOf("</body>");
-    html = at < 0 ? html + late.join("\n") : html.slice(0, at) + late.join("\n") + html.slice(at);
+    const code = linkImages(late.join("\n"), images);
+    html = at < 0 ? html + code : html.slice(0, at) + code + html.slice(at);
   }
 
   const viewport = `<meta name="viewport" content="width=${desktop ? "1280" : "device-width, initial-scale=1"}">`;
