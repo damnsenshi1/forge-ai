@@ -48,6 +48,7 @@ def forge(monkeypatch):
                  "ANTHROPIC_API_KEY": "p", "ALLOW_PAID": "0", "DAILY_LIMIT": "100"}.items():
         monkeypatch.setenv(k, v)
     auth._FAILS.clear()
+    llm._BUSY.clear()
     server.JOBS.clear()
 
     class Ai:
@@ -75,7 +76,7 @@ def forge(monkeypatch):
 
     async def nosleep(_):
         return None
-    monkeypatch.setattr(llm.asyncio, "sleep", nosleep)
+    monkeypatch.setattr(llm, "asyncio", type("A", (), {**{k: getattr(llm.asyncio, k) for k in ("wait_for", "TimeoutError", "Event")}, "sleep": staticmethod(nosleep)}))
     with TestClient(server.app) as c:
         c.ai = ai
         yield c
@@ -192,6 +193,34 @@ def test_quota_falls_back_to_free_models_only(forge, monkeypatch):
     job = ask(forge, h, pid, "selam")
     assert job["status"] == "error" and "doldu" in job["error"]
     assert not any("anthropic" in url for url, _ in forge.ai.requests)
+
+
+def test_busy_model_is_skipped_at_once_and_remembered(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.ai.replies = [503, "ikinci model"]
+    job = ask(forge, h, pid, "selam")
+    assert job["result"]["assistant_message"]["model"] == "Gemini 3.6 Flash" and len(forge.ai.requests) == 2
+    ask(forge, h, pid, "naber")  # yoğun model hemen yeniden denenmez
+    assert "gemini-3.6-flash" in forge.ai.requests[2][0]
+    forge.ai.replies = [503] * 50
+    assert "yoğun" in ask(forge, h, pid, "selam")["error"]
+
+
+def test_silent_model_does_not_block(forge, monkeypatch):
+    monkeypatch.setattr(llm, "FIRST_WAIT", .05)
+    real, waits = llm._stream_one, []
+
+    async def slow(client, m, messages):
+        if m.key == "gemini-flash":
+            waits.append(1)
+            await llm.asyncio.Event().wait()
+        async for x in real(client, m, messages):
+            yield x
+    monkeypatch.setattr(llm, "_stream_one", slow)
+    h = signup(forge)
+    job = ask(forge, h, new_project(forge, h), "selam")
+    assert job["result"]["assistant_message"]["content"] == "tamam" and waits == [1]
 
 
 def test_paid_models_hidden_by_default(forge):

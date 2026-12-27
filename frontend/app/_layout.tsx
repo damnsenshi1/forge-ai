@@ -1,3 +1,5 @@
+import * as NavigationBar from "expo-navigation-bar";
+import { Platform } from "react-native";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
@@ -21,6 +23,8 @@ export default function RootLayout() {
   const { ready, token } = useSession();
 
   useEffect(() => {
+    // Alt sistem çubuğu da koyu olsun.
+    if (Platform.OS === "android") NavigationBar.setStyle("dark");
     void restoreLocale();
     void session.restore();
   }, []);

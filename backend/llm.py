@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -53,6 +54,9 @@ MODELS = [
 ]
 
 
+TEMPORARY = {"500", "502", "503", "504", "network", "stream"}
+
+
 class LlmError(Exception):
     """Kullanıcıya olduğu gibi gösterilebilen Türkçe hata."""
 
@@ -75,10 +79,19 @@ def default_key() -> str:
     return models[0].key if models else MODELS[0].key
 
 
+# Yoğun ya da cevapsız modeller bu süre boyunca en sona bırakılır (saniye).
+COOLDOWN = 180
+_BUSY: dict[str, float] = {}
+# Cevabın ilk parçası için en uzun bekleme; sonra sıradaki modele geçilir.
+FIRST_WAIT = 45
+
+
 def _chain(key: str | None, needs_vision: bool) -> list[Model]:
     usable = [m for m in available() if m.vision or not needs_vision]
     chosen = [m for m in usable if m.key == key]
-    return chosen + [m for m in usable if m.free and m.key != key]
+    chain = chosen + [m for m in usable if m.free and m.key != key]
+    now = time.monotonic()
+    return sorted(chain, key=lambda m: _BUSY.get(m.key, 0) > now)
 
 
 def _gemini_body(messages: list[dict]) -> dict:
@@ -166,31 +179,41 @@ async def complete(messages: list[dict], key: str | None, on_text, needs_vision:
         raise LlmError("Resim okuyabilen bir model bağlı değil." if needs_vision and available()
                        else "Yapay zekâ anahtarı girilmemiş. Sunucuya GEMINI_API_KEY eklenmeli.")
     own = client is None
-    client = client or httpx.AsyncClient(timeout=httpx.Timeout(180, connect=20))
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15))
     codes: list[str] = []
     try:
-        for m in chain:
-            for attempt in range(2):
+        # Yoğun modelde beklemeden sıradakine geçilir; hepsi yoğunsa bir tur daha denenir.
+        for turn in range(2):
+            if turn:
+                if not any(c in TEMPORARY for c in codes):
+                    break
+                await asyncio.sleep(3)
+            for m in chain:
                 text = ""
                 try:
-                    async for piece in _stream_one(client, m, messages):
-                        text += piece
-                        on_text(text)
+                    stream = _stream_one(client, m, messages)
+                    try:
+                        while True:
+                            wait = 90 if text else FIRST_WAIT
+                            try:
+                                text += await asyncio.wait_for(anext(stream), wait)
+                            except StopAsyncIteration:
+                                break
+                            on_text(text)
+                    finally:
+                        await stream.aclose()
                     if text.strip():
+                        _BUSY.pop(m.key, None)
                         return text.strip(), m
                     codes.append("empty")
-                    break
-                except (_Try, httpx.HTTPError) as e:
+                except (_Try, httpx.HTTPError, asyncio.TimeoutError) as e:
                     on_text("")
                     code = str(e) if isinstance(e, _Try) else "network"
                     if not isinstance(e, _Try):
-                        log.warning("model %s bağlantı hatası: %r", m.model, e)
-                    # Geçici sunucu hatasında bir kez daha dene; kota/anahtar hatasında bekleme.
-                    if attempt == 0 and code in ("500", "502", "503", "504", "network", "stream"):
-                        await asyncio.sleep(2)
-                        continue
+                        log.warning("model %s cevap vermedi: %r", m.model, e)
                     codes.append(code)
-                    break
+                    if code in TEMPORARY or code == "429":
+                        _BUSY[m.key] = time.monotonic() + COOLDOWN
     finally:
         if own:
             await client.aclose()
@@ -198,4 +221,6 @@ async def complete(messages: list[dict], key: str | None, on_text, needs_vision:
         raise LlmError("Yapay zekâ anahtarı geçersiz görünüyor. Sunucudaki anahtarı kontrol et.")
     if "429" in codes:
         raise LlmError("Ücretsiz yapay zekâ hakkı şu an doldu. Biraz sonra ya da yarın tekrar dene.")
+    if "503" in codes:
+        raise LlmError("Google'ın ücretsiz modelleri şu an çok yoğun. Birkaç dakika sonra tekrar dene.")
     raise LlmError("Yapay zekâ şu an cevap vermiyor. Biraz sonra tekrar dene.")

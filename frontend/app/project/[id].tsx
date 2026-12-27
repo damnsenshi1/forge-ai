@@ -7,6 +7,7 @@ import {
   Pressable,
   TextInput,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Image,
@@ -59,6 +60,15 @@ const tint = (lang: string) => LANG_TINT[lang] ?? theme.color.brand;
 export default function ChatScreen() {
   const { id, seed } = useLocalSearchParams<{ id: string; seed?: string }>();
   const insets = useSafeAreaInsets();
+  // Klavye kapanınca altta boşluk kalmasın: kaydırma yalnız klavye açıkken etkin.
+  const [keyboard, setKeyboard] = useState(false);
+  useEffect(() => {
+    const subs = [
+      Keyboard.addListener("keyboardDidShow", () => setKeyboard(true)),
+      Keyboard.addListener("keyboardDidHide", () => setKeyboard(false)),
+    ];
+    return () => subs.forEach((x) => x.remove());
+  }, []);
   const router = useRouter();
   useLocale();
 
@@ -428,6 +438,7 @@ export default function ChatScreen() {
       </Modal>
 
       <KeyboardAvoidingView
+        enabled={keyboard}
         behavior={Platform.OS === "web" ? undefined : "padding"}
         style={{ flex: 1 }}
         keyboardVerticalOffset={0}
@@ -497,7 +508,7 @@ export default function ChatScreen() {
           </ScrollView>
         )}
 
-        <View style={[styles.inputBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        <View style={[styles.inputBar, { paddingBottom: keyboard ? 10 : Math.max(insets.bottom, 12) }]}>
           {pendingImage && (
             <View style={styles.attachedRow}>
               <Image
