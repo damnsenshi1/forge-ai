@@ -41,10 +41,10 @@ export default function RootLayout() {
     void session.restore();
   }, []);
 
-  // Giriş yapılmışsa telefonu bildirime kaydet ve bildirimden gelen sohbeti aç.
+  // Giriş yapılmışsa bildirim iznini iste, telefonu kaydet ve bildirimden gelen sohbeti aç.
   useEffect(() => {
     if (!token || !ready || (!loaded && !error)) return;
-    void push.sync(false);
+    void push.sync(true);
     return listenTaps((id) => setTimeout(() => router.navigate(`/project/${id}`), 50));
   }, [token, ready, loaded, error]);
 

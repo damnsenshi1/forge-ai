@@ -15,7 +15,7 @@ import { t, useLocale } from "@/src/i18n";
 import { Mark } from "@/src/Mark";
 import { Markdown } from "@/src/Markdown";
 import { canPreview, SiteThumb } from "@/src/SiteThumb";
-import { push, setOpenProject } from "@/src/notify";
+import { setOpenProject } from "@/src/notify";
 import { Pictures } from "@/src/Pictures";
 import { theme } from "@/src/theme";
 import { ConfirmSheet, ErrorBox, IconButton, Sheet, SheetRow } from "@/src/ui";
@@ -192,8 +192,6 @@ export default function ChatScreen() {
       const { job_id, user_message } = await api.sendMessage(id, content, images.map((x) => x.asset!.id), d.files);
       setMessages((prev) => [...prev.filter((m) => m.id !== local && m.id !== user_message.id), user_message]);
       void follow(job_id);
-      // İzin, işe yarayacağı anda istenir: ilk istek gönderildikten sonra.
-      void push.sync(true);
     } catch (e: any) {
       // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur, yeni yazılanın önüne.
       setErr(e?.message ?? t("errors.sendFailed"));
