@@ -161,6 +161,8 @@ const tr: Dict = {
   "picture.share": "Paylaş",
   "home.picture": "Resim",
   "home.picture.text": "Şöyle bir resim yap: ",
+  "model.gpt-oss": "Google yoğunken iyi yedek",
+  "model.glm-flash": "Hızlı yedek",
 };
 
 const en: Dict = {
@@ -306,6 +308,8 @@ const en: Dict = {
   "picture.share": "Share",
   "home.picture": "Picture",
   "home.picture.text": "Make a picture of: ",
+  "model.gpt-oss": "Good backup when Google is busy",
+  "model.glm-flash": "Fast backup",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };
