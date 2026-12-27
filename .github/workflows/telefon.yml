@@ -5,7 +5,7 @@ on:
   workflow_call:
   push:
     branches: ["deneme/**"]
-    paths: ["frontend/**", ".github/workflows/telefon.yml"]
+    paths: ["frontend/**", "backend/tests/sahte_sunucu.py", ".github/workflows/telefon.yml"]
 permissions:
   contents: write
 concurrency: { group: "telefon-${{ github.ref }}", cancel-in-progress: true }
