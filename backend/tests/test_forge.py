@@ -76,6 +76,8 @@ def forge(monkeypatch):
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(handler)))
 
     monkeypatch.setattr(llm, "ROUND_WAIT", 0)
+    monkeypatch.setattr(llm, "OPENING", False)
+    monkeypatch.setattr(llm, "_THINKING_OK", True)
     with TestClient(server.app) as c:
         c.ai = ai
         yield c
@@ -210,11 +212,11 @@ def test_silent_model_does_not_block(forge, monkeypatch):
     monkeypatch.setattr(llm, "FIRST_WAIT", .05)
     real, waits = llm._stream_one, []
 
-    async def slow(client, m, messages):
+    async def slow(client, m, messages, light=False):
         if m.key == "gemini-flash":
             waits.append(1)
             await asyncio.Event().wait()
-        async for x in real(client, m, messages):
+        async for x in real(client, m, messages, light):
             yield x
     monkeypatch.setattr(llm, "_stream_one", slow)
     h = signup(forge)
@@ -229,7 +231,7 @@ def test_silent_model_does_not_hold_the_answer(forge, monkeypatch):
     monkeypatch.setattr(llm, "FIRST_WAIT", 5)
     started, stopped = [], []
 
-    async def fake(client, m, messages):
+    async def fake(client, m, messages, light=False):
         started.append(m.key)
         try:
             if m.key == "gemini-flash":
@@ -255,7 +257,7 @@ def test_silent_model_does_not_hold_the_answer(forge, monkeypatch):
 
 
 def test_model_that_breaks_midway_is_replaced(forge, monkeypatch):
-    async def fake(client, m, messages):
+    async def fake(client, m, messages, light=False):
         yield "yarım " if m.key == "gemini-flash" else "tam cevap"
         if m.key == "gemini-flash":
             raise llm._Try("stream")
@@ -391,7 +393,7 @@ def test_messages_sent_while_writing_wait_in_line(forge, monkeypatch):
     import asyncio
     seen = []
 
-    async def slow(client, m, messages):
+    async def slow(client, m, messages, light=False):
         seen.append(messages)
         await asyncio.sleep(.25)
         yield f"cevap {len(seen)}"
@@ -501,6 +503,155 @@ def test_cloudflare_backs_up_busy_google(forge, monkeypatch):
     assert body["model"] == "@cf/openai/gpt-oss-120b" and body["max_tokens"] == 24000
 
 
+def test_push_when_answer_is_ready(forge, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    import push
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    sent, gone = [], set()
+
+    def google(req):
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "erisim", "expires_in": 3600})
+        body = json.loads(req.content)["message"]
+        if body["token"] in gone:
+            return httpx.Response(404, json={"error": {"status": "NOT_FOUND"}})
+        sent.append((str(req.url), body))
+        return httpx.Response(200, json={"name": "x"})
+
+    monkeypatch.setattr(push, "httpx", type("H", (), {
+        "AsyncClient": lambda **k: _REAL_CLIENT(transport=httpx.MockTransport(google))}))
+    push._access.clear()
+    h, other = signup(forge), signup(forge, "b@x.com")
+    pid = new_project(forge, h)
+    phone, old = "t" * 40, "e" * 40
+    for t in (phone, old):
+        assert forge.post("/api/push", json={"token": t}, headers=h).status_code == 200
+    forge.post("/api/push", json={"token": "b" * 40}, headers=other)
+
+    assert forge.post("/api/push/test", headers=h).status_code == 400 and not forge.get("/api/me", headers=h).json()["push"]
+    ask(forge, h, pid, "anahtarsız da çalışır")
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT", "{bozuk")
+    assert not push.ready()
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT", json.dumps({"project_id": "p1", "client_email": "s@p1", "private_key": pem}))
+    assert forge.get("/api/me", headers=h).json()["push"]
+
+    gone.add(old)
+    forge.ai.replies = [SITE]
+    ask(forge, h, pid, "site yap")
+    time.sleep(.2)
+    assert [m["token"] for _, m in sent] == [phone]  # başkasına ve silinmiş uygulamaya gitmez
+    url, m = sent[0]
+    assert url.endswith("/projects/p1/messages:send") and m["data"] == {"project_id": pid}
+    assert m["notification"]["body"] == "Sayfan hazır, önizleyebilirsin."
+    forge.ai.replies = [500] * 20
+    ask(forge, h, pid, "hata")
+    time.sleep(.2)
+    assert sent[-1][1]["notification"]["body"].startswith("Cevap yarım kaldı.")
+    assert forge.post("/api/push/test", headers=h).status_code == 200
+    forge.post("/api/push/remove", json={"token": phone}, headers=h)
+    assert forge.post("/api/push/test", headers=h).status_code == 502
+
+
+def test_forge_learns_about_the_user(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.post("/api/memory", json={"content": "Emoji kullanma"}, headers=h)
+    forge.ai.replies = ["""Not aldım.
+
+===MEMORY: Firması Nikfer Halı Yıkama, Denizli===
+===MEMORY: Telefonu 0535 894 54 64===
+===MEMORY: Render şifresi 12345678==="""]
+    done = ask(forge, h, pid, "Firmam Nikfer, telefon 0535 894 54 64, şifrem 12345678")["result"]["assistant_message"]
+    assert done["content"] == "Not aldım." and [m["content"] for m in done["memories"]] == [
+        "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0535 894 54 64"]
+    notes = lambda: [m["content"] for m in forge.get("/api/memory", headers=h).json()]
+    assert notes() == ["Emoji kullanma", "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0535 894 54 64"]
+
+    # Aynısı yinelenmez, eskisi yenilenir; kullanıcının elle yazdığı (1) silinemez.
+    forge.ai.replies = ["Tamam.\n===FORGET: 1===\n===FORGET: 3===\n===MEMORY: Telefonu 0532 000 00 01===\n===MEMORY: firması nikfer halı yıkama denizli==="]
+    ask(forge, h, pid, "numaram değişti")
+    system = forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert "3. Telefonu 0535 894 54 64" in system and "without being asked" in system
+    assert notes() == ["Emoji kullanma", "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0532 000 00 01"]
+
+    assert forge.patch("/api/me", json={"auto_memory": False}, headers=h).status_code == 200
+    ask(forge, h, pid, "selam")
+    assert "Only when the user explicitly asks" in forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert forge.get("/api/me", headers=h).json()["auto_memory"] is False
+
+
+def test_old_requests_are_not_forgotten(forge, monkeypatch):
+    monkeypatch.setattr(server, "MAX_HISTORY", 60)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    for text in ("Renkler mavi olsun", "Tül perde yazma", "a" * 80, "son istek"):
+        ask(forge, h, pid, text)
+    system = forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert "- Renkler mavi olsun\n- Tül perde yazma" in system
+
+
+def test_broken_page_is_repaired(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    bad = "Yaptım.\n===FILE: index.html===\n```html\n<button onclick=\"ekle()\">Ekle</button><script>function sil(){</script>\n```\n===END FILE==="
+    good = "===FILE: index.html===\n```html\n<button onclick=\"ekle()\">Ekle</button><script>function ekle(){}</script>\n```\n===END FILE==="
+    forge.ai.replies = [bad, good]
+    done = ask(forge, h, pid, "defter yap")["result"]
+    ask_again = forge.ai.requests[1][1]["messages"][-1]["content"]
+    assert "ekle()" in ask_again and "does not parse" in ask_again
+    assert "function ekle(){}" in done["files"][0]["content"] and "⚠️" not in done["assistant_message"]["content"]
+
+
+def test_plan_is_shown_first(forge, monkeypatch):
+    """Hızlı model önce ne yapılacağını söyler; asıl model o planı bilerek işe başlar."""
+    monkeypatch.setattr(llm, "OPENING", True)
+    calls, gate = [], {}
+
+    async def fake(client, m, messages, light=False):
+        calls.append((m.key, messages, light))
+        if messages[0]["content"].startswith("You are the first voice"):
+            for x in ("BUI", "LD\nHemen başlıyorum:\n- Mavi", " sayfa") if "yap" in str(messages[-1]["content"]) else ("CHAT",):
+                yield x
+        else:
+            await asyncio.sleep(gate.get("wait", 0))
+            yield SITE if "ALREADY SHOWN" in messages[0]["content"] else "Merhaba"
+
+    monkeypatch.setattr(llm, "_stream_one", fake)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    gate["wait"] = .3
+    job = forge.post(f"/api/projects/{pid}/messages", json={"content": "Mavi sayfa yap"}, headers=h).json()["job_id"]
+    time.sleep(.12)
+    now = forge.get(f"/api/jobs/{job}", headers=h).json()
+    assert now["status"] == "pending" and now["partial"] == "Hemen başlıyorum:\n- Mavi sayfa"
+    time.sleep(.5)
+    done = forge.get(f"/api/jobs/{job}", headers=h).json()["result"]
+    assert done["assistant_message"]["content"].startswith("Hemen başlıyorum:\n- Mavi sayfa\n\nTek sayfalık site yazdım.")
+    assert "- Mavi sayfa" in calls[1][1][0]["content"] and calls[1][0] == "gemini-flash" and not calls[1][2]
+
+    gate["wait"], calls[:] = 0, []
+    assert ask(forge, h, pid, "selam")["result"]["assistant_message"]["content"] == "Merhaba"
+    assert "index.html" in calls[0][1][0]["content"] and "<h1>" not in str(calls[0][1])  # açılışa kod gitmez
+    assert calls[1][2]  # sohbette hafif düşünme
+
+    async def broken(client, m, messages, light=False):
+        if messages[0]["content"].startswith("You are the first voice"):
+            yield "BUILD\nYarım"
+            raise llm._Try("503")
+        yield "Merhaba"
+    monkeypatch.setattr(llm, "_stream_one", broken)
+    assert ask(forge, h, pid, "yap")["result"]["assistant_message"]["content"] == "Merhaba"
+
+
+def test_thinking_is_visible_to_the_server(forge):
+    h = signup(forge)
+    ask(forge, h, new_project(forge, h), "selam")
+    assert forge.ai.requests[0][1]["generationConfig"] == {"thinkingConfig": {"includeThoughts": True}}
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"
@@ -516,3 +667,18 @@ def test_missing_end_marker_and_cut_file():
 
 def test_stream_text_hides_code():
     assert visible_text("Plan\n===FILE: a.js===\n```js\nlet") == ("Plan", ["a.js"])
+
+
+def test_local_check_of_pages():
+    from protocol import local_check
+    page = lambda body, path="index.html": [{"path": path, "content": body}]
+    fine = """<link rel="stylesheet" href="stil.css"><img src="gorseller/logo.png"><a href="https://wa.me/90">W</a><a href="tel:0">T</a><a href="#ust">Ü</a>
+    <button onclick="kaydet()">K</button><button onclick="document.body.remove()">X</button><form onsubmit="return gonder(event)"></form>
+    <script type="application/ld+json">{"a":1}</script><script type="module">import x from "y"; await x</script>
+    <script>const kaydet = () => { let a = b?.c ?? 1; el.innerHTML = `<img src="${yol}"><a href="yok.html">`; }; async function gonder(e){ await 1 }</script>"""
+    assert local_check(page(fine), {"stil.css", "gorseller/logo.png"}) == []
+    assert "stil.css" in local_check(page(fine), {"gorseller/logo.png"})[0]
+    assert "hesapla" in local_check(page('<button onclick="hesapla()">'))[0]
+    assert local_check(page('<button onclick="hesapla()">'), set(), "function hesapla(){}") == []
+    assert "app.js" in local_check(page("let x = ;", "app.js"))[0]
+    assert local_check(page('import a from "b"; export default a', "app.js")) == []

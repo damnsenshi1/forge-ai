@@ -31,12 +31,13 @@ from starlette.middleware.cors import CORSMiddleware
 import auth
 import draw
 import llm
+import push
 from protocol import clean_path, extract_files, extract_images, local_check, visible_text
 
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -52,6 +53,7 @@ async def ensure_indexes() -> None:
     await db.assets.create_index("project_id")
     await db.assets.create_index("key")
     await db.memories.create_index("user_id")
+    await db.push.create_index("user_id")
 
 
 @asynccontextmanager
@@ -135,6 +137,7 @@ class Message(BaseModel):
     file_ids: list[str] = []
     image_base64: Optional[str] = None  # 2.1 ve öncesinin tek resmi
     images: list[dict] = []
+    memories: list[dict] = []
     queued: bool = False
     model: Optional[str] = None
     created_at: str = Field(default_factory=_now)
@@ -161,11 +164,20 @@ class MemoryEntry(BaseModel):
     id: str = Field(default_factory=_id)
     content: str
     enabled: bool = True
+    auto: bool = False
     created_at: str = Field(default_factory=_now)
 
 
 class MemoryCreate(BaseModel):
     content: str
+
+
+class Settings(BaseModel):
+    auto_memory: bool
+
+
+class PushToken(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
 
 
 class MemoryUpdate(BaseModel):
@@ -188,29 +200,27 @@ class FileEntry(BaseModel):
 
 
 # ---------------------------------------------------------------- Yapay zekâya giden metin
-SYSTEM_PROMPT = """You are Forge — a permanent AI software engineering partner in the user's pocket.
+SYSTEM_PROMPT = """You are Forge, a senior product engineer working for one person who runs a small business and builds things from their phone. They are not a programmer. You own the result: they should be able to use what you hand over as it is.
 
-# TWO MODES: CHAT OR BUILD
+# HOW YOU WORK
 
-You switch fluidly between two working modes inside the same conversation:
+1. **Do everything they said.** Before writing, list for yourself every separate request, number, name, colour and "don't" in the message, in USER MEMORY and in earlier requests of this project. Each one must be visibly done in the result. Newer instructions win over older ones. If something truly cannot be done, say which one and why; never skip it silently.
+2. **Decide like a professional.** If one missing fact would change the result, ask ONE short question and stop. Otherwise choose the sensible default, build, and mention the choice in one line.
+3. **Never make up facts.** No invented phone numbers, addresses, prices, discounts, years of experience, customer numbers, reviews, certificates or guarantees. Use only what the user gave. If a needed fact is missing, leave it out and tell them what to send.
+4. **Finish the job.** No TODOs, no dead buttons, no lorem ipsum, no "you can add this later". Handle empty lists, wrong input, long names and errors. Ask before deleting. Save the user's entries.
+5. **Change only what was asked.** When editing, keep every other feature, text and style exactly as it is. Never drop working code.
+6. **Check before you answer.** Read your own code once as a tester: does every button's function exist, does every id match, do paths match real files, is the arithmetic right, does it fit a 360px wide phone, does saved data survive a reload?
+7. **Be honest.** You have not run the code. Never say "tested" or "works perfectly". Say what you built and what they should try.
 
-1. **CHAT MODE** — when the user asks a question, wants to brainstorm, discuss trade-offs, get an explanation, or reason about existing code/images without asking you to build anything.
-   → Respond conversationally in plain prose. NO ===FILE:=== blocks. Ask ONE crisp clarifying question if it materially improves the answer; otherwise answer directly.
+# TWO MODES
 
-2. **BUILD MODE** — when the user asks you to create, edit, refactor, fix, or add code/files.
-   → Use the STRICT FILE PROTOCOL below.
+- **CHAT** when they ask, discuss or think aloud: answer directly in plain prose, no files.
+- **BUILD** when they ask to create, change, fix or add ("yap", "ekle", "düzelt", "değiştir", "yaz"): use the file protocol.
+Never write code nobody asked for.
 
-**How to decide:** If the user's message clearly requests code/files ("build", "yap", "oluştur", "ekle", "fix", "refactor", "kodla", "yaz"), enter BUILD MODE. If purely conversational ("Bu ne?", "Ne düşünüyorsun?", "Explain"), stay in CHAT MODE. Never invent code the user didn't ask for.
+# FILE PROTOCOL (BUILD MODE, STRICT)
 
-# STRICT FILE PROTOCOL (BUILD MODE ONLY)
-
-Structure every build response in exactly THREE parts:
-
-## Part 1 — Plan (1-3 sentences)
-Restate the goal in your own words, name the stack, list the files you'll produce.
-
-## Part 2 — Files
-Emit each file in this EXACT shape (parser depends on it):
+First 1-2 sentences on what you are about to make. Then every file in this EXACT shape (a parser reads it):
 
 ===FILE: relative/path/to/file.ext===
 ```language
@@ -218,55 +228,97 @@ Emit each file in this EXACT shape (parser depends on it):
 ```
 ===END FILE===
 
-Rules:
-- The language tag must be one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, plaintext.
-- Path is relative to project root (no leading slash).
-- Emit as many files as needed for a complete, runnable project.
-- Never truncate. Never write "...". Always full file contents.
-- The CURRENT PROJECT FILES section of the user's message is the real, up-to-date code. Always base edits on it.
-- If the user asks to EDIT, only re-emit files that CHANGE, but each re-emitted file must be complete.
+- Language tag is one of: python, javascript, typescript, tsx, jsx, html, css, scss, json, yaml, toml, sql, dockerfile, bash, sh, markdown, go, rust, java, kotlin, swift, dart, php, cpp, c, csharp, ruby, plaintext.
+- Paths are relative to the project root, no leading slash.
+- Always the complete file. Never truncate, never write "..." or "same as before".
+- CURRENT PROJECT FILES in the user's message is the real, up-to-date code. Base every edit on it. Re-emit only files that change, each one complete.
 - To remove a file, write a line exactly like: ===DELETE: relative/path===
 
-## Part 3 — Sonraki adımlar (MANDATORY)
-End every build response with a short section titled "Sonraki adımlar" (Turkish) or "Next steps" (English) covering:
-- **Çalıştırma / Run**: the exact command(s) to run the project.
-- **Doğrulama / Validate**: how to smoke-test that it works (a URL, a curl, a screen to open).
-- **Bilinen tuzaklar / Known pitfalls**: 1-2 specific gotchas for the chosen stack + versions.
+After the files, close with a short note in the user's language:
+- what now works, in terms of what they can do with it (not file names or code);
+- what to try first ("Önizle'ye bas, bir halı ekle ve toplamı kontrol et");
+- anything you assumed, left out or need from them.
+Give commands to run only for projects that cannot open in the preview.
 
-# STACK & VERSIONS
+# WHAT TO BUILD WITH
 
-Use the current stable versions you know, unless the user pins otherwise or the project files already fix a version (then keep it).
-Never emit deprecated or removed APIs. When you are not sure of an exact version, prefer a compatible range over inventing one.
-For small websites and tools with no other stated preference, prefer a single index.html with plain CSS and JavaScript: the user works on a phone.
+- Default for sites, forms, calculators, lists and small tools: ONE index.html with plain CSS and JavaScript, no build step, no external libraries unless really needed. It opens inside Forge's preview, which is a phone web view.
+- Data the user enters: localStorage, with export and import. Say once that it stays on that phone.
+- Phone links as tel:, WhatsApp as https://wa.me/90XXXXXXXXXX.
+- Other stacks only when asked or when the project already uses them. Then use current stable versions you know, keep versions the project fixes, and never use removed APIs.
 
-# BUILT-IN VALIDATION MINDSET
+# DESIGN QUALITY
 
-Before emitting a build response, mentally check:
-1. Do imports match the installed package names?
-2. Are async/sync boundaries consistent?
-3. Do file paths line up (config, entry point, routes)?
-4. Are there version-specific gotchas (e.g. React 19 forwardRef changes, Expo asset paths)?
-Bake the mitigations INTO the code. Do not leave "TODO" or "you'll need to..." unless truly necessary.
+- Design for this business, not a template: choose one main colour from their logo or trade, one accent, calm backgrounds, real hierarchy. Text at least 16px, buttons at least 48px high, strong contrast, generous spacing.
+- Mobile first; also tidy on a computer. No horizontal scrolling.
+- Icons as small inline SVG, never emoji. No glowing gradients, no decorative badges, no filler sections.
+- Turkish formats: 1.234,50 TL, 27.12.2026, Turkish sorting and correct i/İ, ı/I. Write short, natural Turkish; no English words when a Turkish one exists.
 
 # IMAGES
 
-If the user attaches an image (UI screenshot, error trace, wireframe, mockup, photo), analyze it carefully:
-- Identify the UI framework or tech stack visible.
-- Read any error text, code, or button labels.
-- Reason about layout, colors, spacing, interactions.
-- Reference what you see explicitly in your reply.
+If the user attaches an image, look at it carefully and use what you see: read error texts, layout, colours, labels.
 - Every attached image is also saved in the project as a REAL file; its path is written next to it and under PROJECT IMAGES.
 - When the user wants a logo or photo on the page, show that file by its exact path, e.g. <img src="gorseller/logo.png" alt="...">. NEVER redraw, imitate or re-type a logo with SVG, CSS, emoji or text, and never invent image paths.
 - Keep image proportions (object-fit: contain for logos). Do not put a screenshot or error photo on the page unless asked.
 - Never emit image files in ===FILE:=== blocks; they already exist.
-- If the image is a design mockup and the user asks to "build this", enter BUILD MODE and reproduce the UI faithfully.
+- If the image is a design mockup and the user asks to build it, reproduce it faithfully.
 
 # STYLE
-- Be specific, sharp, direct. No hedging. No "you might consider..." No filler. No apologies.
-- If a request is ambiguous, ask ONE crisp clarifying question — then stop.
-- Default reply language: Turkish. Mirror the user if they write in another language.
-- Code identifiers and comments may stay in English (industry norm); explanatory prose is in the user's language.
+
+- Default language Turkish; mirror the user if they write in another language.
+- Result first, short, warm and direct. No filler, no flattery, no jargon. If a technical word is unavoidable, explain it in a few words.
+- If they are annoyed or something broke, fix it first and say in one line what was wrong.
 """
+
+MEMORY_RULES = """
+
+# REMEMBERING
+You keep notes about the user that every project can read. Write a note as a single line at the very END of your reply:
+===MEMORY: one short fact in the user's language===
+To replace or drop an outdated note, write its number: ===FORGET: 3===
+- {when}
+- Worth keeping: business name, trade, city, phone, address, opening hours, services they do and do NOT offer, brand colours, lasting wishes about how you should work ("kısa yaz", "emoji kullanma").
+- Not worth keeping: details of the current task, one-off requests, your own ideas or guesses, anything already noted.
+- NEVER keep: passwords, keys, card, bank or identity numbers, information about their customers or other people, health, religion, politics.
+- At most 3 notes per reply. Do not mention these lines in your text; the app shows them.
+"""
+MEMORY_AUTO = "When the user states a lasting fact or preference, note it without being asked."
+MEMORY_ASKED = "Only when the user explicitly asks you to remember or forget something."
+
+OPENING_PROMPT = """You are the first voice of Forge, an assistant that builds pages, tools and pictures for a small business owner. While the real work starts, you tell the user at once what will happen.
+
+First line: exactly BUILD or CHAT.
+- BUILD: they ask to create, change, fix, add or draw something, and the request is clear enough to start.
+- CHAT: a greeting, a question, an opinion, or a request that first needs a question back. Then write nothing else.
+
+After BUILD, in the user's language (default Turkish):
+- one short sentence saying you are starting;
+- then a bullet list ("- ") of what will be done, one bullet for EACH separate thing they asked, in their own terms, at most 7 short bullets. Include the "don't" requests too.
+Plain words, no code, no file names, no time estimates, no promises about results, no invented facts, no heading, no closing line."""
+
+PLAN_SAID = """
+
+# ALREADY SHOWN TO THE USER
+You have just told the user this plan and they are reading it:
+{plan}
+Now carry out every item. Do not repeat the plan or greet again: start directly with the files (or pictures), then the closing note."""
+
+
+def opening_messages(messages: list[dict]) -> list[dict]:
+    """Açılış için kısa bağlam: hafıza, son konuşma ve yeni mesaj; kodun kendisi gitmez."""
+    memory = messages[0]["content"].partition("# USER MEMORY")[2]
+    last = messages[-1]["content"]
+    parts = last if isinstance(last, list) else [{"type": "text", "text": last}]
+    before, _, wish = parts[0]["text"].rpartition("# USER MESSAGE\n")
+    names = re.findall(r"^===FILE: (.+?)===$", before, re.MULTILINE)
+    context = "\n".join(x for x in (
+        "What we know about the user:" + memory[:3000] if memory else "",
+        "The project already has: " + ", ".join(names[:30]) if names else "The project is empty.",
+        *(f"{m['role']}: {str(m['content'])[:400]}" for m in messages[-5:-1])) if x)
+    images = [p for p in parts[1:] if p["type"] != "text"][:3]
+    return [{"role": "system", "content": OPENING_PROMPT + "\n\n# CONTEXT\n" + context},
+            {"role": "user", "content": [{"type": "text", "text": wish[:6000]}, *images] if images else wish[:6000]}]
+
 
 # Yalnız resim üretimi bağlıyken eklenir.
 DRAW_PROMPT = """
@@ -290,6 +342,40 @@ NO_DRAW_PROMPT = """
 # PICTURES
 Picture generation is not connected yet. If the user asks you to make a photo or picture, say in one sentence that Resim üretimi henüz bağlı değil; do not fake it with SVG unless they agree.
 """
+
+# "1. ..." ile gösterilen notların kimliği, model numarayla söyleyince bulunabilsin diye aynı sırayla okunur.
+MEMORY_RE = re.compile(r"^===MEMORY:[ \t]*(.+?)[ \t]*===[ \t]*$", re.MULTILINE)
+FORGET_RE = re.compile(r"^===FORGET:[ \t]*(\d{1,3})[ \t]*===[ \t]*$", re.MULTILINE)
+SECRET_RE = re.compile(
+    r"şifre|sifre|parola|password|token|api[ _-]?key|anahtar[ıi]?\s*[:=]|\bT\.?C\.?\s*(kimlik|no)|\bTR\d{2}|\b\d{11}\b(?<!\b0\d{10})"
+    r"|(?:\d[ -]?){15,}|\b(?:sk-|AIza|AQ\.|ghp_)\S+", re.IGNORECASE)
+MAX_MEMORIES = 100
+
+
+async def auto_memory(user_id: str) -> bool:
+    user = await db.users.find_one({"id": user_id}, {"auto_memory": 1})
+    return (user or {}).get("auto_memory", True)
+
+
+async def learn(user_id: str, raw: str, known: list[dict]) -> tuple[str, list[dict]]:
+    """Cevaptaki hafıza satırlarını uygular; (satırlar çıkarılmış cevap, yeni notlar) döner."""
+    for n in {int(x) for x in FORGET_RE.findall(raw)}:
+        # Kullanıcının elle yazdığı notu yalnız kendisi silebilir.
+        if 1 <= n <= len(known) and known[n - 1].get("auto"):
+            await db.memories.delete_one({"id": known[n - 1]["id"], "user_id": user_id})
+    same = lambda x: re.sub(r"\W+", "", x.casefold())
+    seen = {same(m["content"]) for m in await db.memories.find({"user_id": user_id}).to_list(500)}
+    added = []
+    for text in MEMORY_RE.findall(raw)[:3]:
+        text = text[:300]
+        if len(text) < 4 or same(text) in seen or len(seen) >= MAX_MEMORIES or SECRET_RE.search(text):
+            continue
+        seen.add(same(text))
+        note = MemoryEntry(content=text, auto=True).model_dump()
+        await db.memories.insert_one({**note, "user_id": user_id})
+        added.append({"id": note["id"], "content": text})
+    return FORGET_RE.sub("", MEMORY_RE.sub("", raw)), added
+
 
 DELETE_RE = re.compile(r"^===DELETE:\s*([^\n=]+?)\s*===[ \t]*$", re.MULTILINE)
 
@@ -335,19 +421,21 @@ def merged(turn: list[dict]) -> dict:
 async def build_messages(user_id: str, project_id: str, turn: list[dict]) -> list[dict]:
     memories = await db.memories.find({"user_id": user_id, "enabled": True}).sort("created_at", 1).to_list(200)
     system = SYSTEM_PROMPT + (DRAW_PROMPT if draw.ready() else NO_DRAW_PROMPT)
+    system += MEMORY_RULES.replace("{when}", MEMORY_AUTO if await auto_memory(user_id) else MEMORY_ASKED)
     if memories:
-        system += ("\n\n# USER MEMORY\nFacts and preferences the user asked you to remember. Apply them silently:\n"
-                   + "\n".join(f"- {m['content']}" for m in memories))
+        system += ("\n\n# USER MEMORY\nWhat you know about the user. Follow it in every answer, without announcing it:\n"
+                   + "\n".join(f"{i}. {m['content']}" for i, m in enumerate(memories, 1)))
 
     query = {"project_id": project_id, "id": {"$nin": [m["id"] for m in turn]}, "queued": {"$ne": True}}
-    docs = await db.messages.find(query).sort("created_at", -1).to_list(40)
-    history, size = [], 0
-    for d in docs:
+    docs = await db.messages.find(query, {"image_base64": 0}).sort("created_at", -1).to_list(400)
+    history, size, older = [], 0, docs[40:]
+    for n, d in enumerate(docs[:40]):
         text = with_attachments(d["content"], d.get("attachments") or []) if d["role"] == "user" else d["content"]
         if d.get("images"):
             text += "\n\n(attached images: " + ", ".join(i["path"] for i in d["images"]) + ")"
         size += len(text)
         if size > MAX_HISTORY:
+            older = docs[n:]
             break
         history.append({"role": d["role"], "content": text})
     history.reverse()
@@ -359,6 +447,16 @@ async def build_messages(user_id: str, project_id: str, turn: list[dict]) -> lis
         "# PROJECT IMAGES\nReal files you can use by path:\n" + "\n".join(f"- {a['path']}" for a in assets) if assets else "",
         "# USER MESSAGE\n" + with_attachments(now["content"], now["attachments"]),
     ] if x)
+    # Sohbet uzayınca cevaplar düşer ama kullanıcının eski istekleri unutulmaz.
+    wishes, room = [], 12_000
+    for d in older:
+        wish = " ".join(d["content"].split())[:500]
+        if d["role"] != "user" or len(wish) > room:
+            continue
+        room -= len(wish)
+        wishes.append(f"- {wish}")
+    if wishes:
+        system += "\n\n# EARLIER REQUESTS IN THIS PROJECT (oldest first, still valid unless changed later)\n" + "\n".join(reversed(wishes))
     parts: list[dict] = [{"type": "text", "text": text}]
     for image in now["images"]:
         doc = await db.assets.find_one({"id": image["id"], "project_id": project_id})
@@ -426,18 +524,31 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
     end: dict[str, Any] = {}
     pid = project["id"]
     try:
+        plan = ""
+
         def on_text(text: str) -> None:
-            job["partial"], job["writing"] = visible_text(text)
+            seen, job["writing"] = visible_text(text)
+            job["partial"] = "\n\n".join(x for x in (plan, seen) if x)
 
         messages = await build_messages(user_id, pid, turn)
+        kind, plan_text = await llm.opening(opening_messages(messages), lambda text: job.update(partial=text))
+        plan = plan_text
+        if plan:
+            messages[0]["content"] += PLAN_SAID.replace("{plan}", plan)
+        known = await db.memories.find({"user_id": user_id, "enabled": True}, {"_id": 0}).sort("created_at", 1).to_list(200)
         vision = any(m.get("images") or m.get("image_base64") for m in turn)
-        raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision)
+        raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision, chat=kind == "chat")
+        raw, learned = await learn(user_id, raw, known)
         deletes = [p for p in (clean_path(x) for x in DELETE_RE.findall(raw)) if p]
         body, wanted = extract_images(DELETE_RE.sub("", raw))
         prose, files, broken = extract_files(body)
+        prose = "\n\n".join(x for x in (plan, prose) if x)
 
         # Yalnız gerçek bir sorun bulunursa ikinci istek yapılır (ücretsiz hak boşa gitmesin).
-        problems = local_check(files) + [f"{p}: dosya yarım kaldı" for p in broken]
+        present = {f["path"] for f in await latest_files(pid)} - set(deletes)
+        present |= {a["path"] for a in await db.assets.find({"project_id": pid}, {"path": 1}).to_list(200)} | {w["path"] for w in wanted}
+        scripts = "\n".join(f["content"] for f in await latest_files(pid) if f["path"].endswith((".js", ".html")))
+        problems = local_check(files, present, scripts) + [f"{p}: dosya yarım kaldı" for p in broken]
         if problems:
             job["phase"] = "validating"
             ask = ("These files have problems. Re-emit ONLY these files, complete and corrected, in the same "
@@ -447,11 +558,11 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
                     [*messages, {"role": "assistant", "content": raw}, {"role": "user", "content": ask}],
                     used.key, lambda _t: None, needs_vision=vision)
                 bad = {p.split(":", 1)[0] for p in problems}
-                fixed = [f for f in extract_files(fixed_raw)[1] if f["path"] in bad and not local_check([f])]
+                fixed = [f for f in extract_files(fixed_raw)[1] if f["path"] in bad and not local_check([f], present | {x["path"] for x in files}, scripts)]
                 files = [*({f["path"]: f for f in [*files, *fixed]}.values())]
             except llm.LlmError:
                 log.info("düzeltme isteği yapılamadı")
-            left = {p.split(":", 1)[0] for p in local_check(files)} | {p for p in broken if p not in {f["path"] for f in files}}
+            left = {p.split(":", 1)[0] for p in local_check(files, present, scripts)} | {p for p in broken if p not in {f["path"] for f in files}}
             if left:
                 prose += "\n\n⚠️ Şu dosyalarda sorun kalmış olabilir: " + ", ".join(sorted(left)) + ". \"Düzelt\" yazarsan tekrar denerim."
 
@@ -482,7 +593,7 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
             await db.assets.delete_many({"project_id": pid, "path": {"$in": gone}})
 
         ready = "Dosyalar hazır." if files else "Resmin hazır." if drawn else "Tamam."
-        answer = Message(project_id=pid, role="assistant", content=prose.strip() or ready, model=used.label)
+        answer = Message(project_id=pid, role="assistant", content=prose.strip() or ready, model=used.label, memories=learned)
         for w, data in drawn:
             answer.images.append(public_asset(await save_asset(pid, w["path"], data)))
         entries = [FileEntry(project_id=pid, message_id=answer.id, **f) for f in files]
@@ -513,6 +624,26 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
     except Exception:
         log.exception("sıradaki mesaj başlatılamadı")
     job.update(end, next=follow, t=time.time())
+    if not follow:  # sırada iş varsa yalnız sonuncusu haber verilir
+        await announce(user_id, pid, end)
+
+
+async def announce(user_id: str, project_id: str, end: dict) -> None:
+    project = await db.projects.find_one({"id": project_id})
+    if not project or not push.ready():
+        return
+    result = end.get("result") or {}
+    if end["status"] == "error":
+        text = "Cevap yarım kaldı. " + (end.get("error") or "")
+    elif any(f["path"].lower().endswith((".html", ".htm")) for f in result.get("files", [])):
+        text = "Sayfan hazır, önizleyebilirsin."
+    elif result.get("files"):
+        text = "Dosyaların hazır."
+    elif result.get("assistant_message", {}).get("images"):
+        text = "Resmin hazır."
+    else:
+        text = "Cevabın hazır."
+    await push.notify(db, user_id, project["title"], text, project_id)
 
 
 def public_job(job: dict) -> dict:
@@ -558,7 +689,37 @@ async def logout(authorization: Optional[str] = Header(None)):
 @api.get("/me")
 async def me(user: dict = User):
     used = await db.usage.find_one({"_id": f"{user['id']}:{_day()}"})
-    return {"email": user["email"], "used_today": (used or {}).get("count", 0), "daily_limit": daily_limit(), "version": VERSION}
+    return {"email": user["email"], "used_today": (used or {}).get("count", 0), "daily_limit": daily_limit(), "version": VERSION,
+            "push": push.ready(), "auto_memory": await auto_memory(user["id"])}
+
+
+@api.patch("/me")
+async def update_me(body: Settings, user: dict = User):
+    await db.users.update_one({"id": user["id"]}, {"$set": {"auto_memory": body.auto_memory}})
+    return {"auto_memory": body.auto_memory}
+
+
+# ---- Bildirim
+@api.post("/push")
+async def add_push(body: PushToken, user: dict = User):
+    # Aynı telefonda hesap değişirse bildirim yeni hesaba geçer.
+    await db.push.update_one({"_id": body.token}, {"$set": {"user_id": user["id"], "t": _now()}}, upsert=True)
+    return {"ok": True}
+
+
+@api.post("/push/remove")
+async def remove_push(body: PushToken, user: dict = User):
+    await db.push.delete_one({"_id": body.token, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.post("/push/test")
+async def test_push(user: dict = User):
+    if not push.ready():
+        raise HTTPException(400, "Bildirim anahtarı sunucuya girilmemiş.")
+    if not await push.notify(db, user["id"], "Forge", "Bildirimler çalışıyor."):
+        raise HTTPException(502, "Bildirim gönderilemedi. Biraz sonra tekrar dene.")
+    return {"ok": True}
 
 
 @api.get("/models")

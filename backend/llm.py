@@ -61,6 +61,9 @@ MODELS = [
 ]
 
 
+# En hızlı model: açılış yazısı ve gecikmiş sohbet cevapları için.
+QUICK = "gemini-lite"
+
 TEMPORARY = {"500", "502", "503", "504", "network", "stream"}
 
 
@@ -94,15 +97,22 @@ _BUSY: dict[str, float] = {}
 # Cevabın ilk parçası için en uzun bekleme; sonra sıradaki modele geçilir.
 FIRST_WAIT = 45
 # Model bu kadar süre hiç ses vermezse beklerken sıradaki de çağrılır; önce yazan kazanır.
-HEDGE_WAIT = 12
+HEDGE_WAIT = 7
+CHAT_HEDGE = 3
+# Yanıtın başındaki hızlı "şunları yapacağım" yazısı için bekleme.
+OPENING = True
+OPENING_FIRST, OPENING_ALL = 4, 9
 # Hepsi yoğunsa ikinci turdan önceki ara.
 ROUND_WAIT = 3
 
 
-def _chain(key: str | None, needs_vision: bool) -> list[Model]:
+def _chain(key: str | None, needs_vision: bool, chat: bool = False) -> list[Model]:
     usable = [m for m in available() if m.vision or not needs_vision]
     chosen = [m for m in usable if m.key == key]
-    chain = chosen + [m for m in usable if m.free and m.key != key]
+    rest = [m for m in usable if m.free and m.key != key]
+    if chat:  # düz sohbette seçilen model gecikirse hemen en hızlısı devreye girer
+        rest.sort(key=lambda m: m.key != QUICK)
+    chain = chosen + rest
     now = time.monotonic()
     return sorted(chain, key=lambda m: _BUSY.get(m.key, 0) > now)
 
@@ -144,11 +154,21 @@ def _pieces(event: dict) -> tuple[str, str | None]:
     return text, finished
 
 
-def _request(m: Model, messages: list[dict]) -> dict:
+_THINKING_OK = True
+
+
+def _request(m: Model, messages: list[dict], light: bool = False) -> dict:
     base = PROVIDERS[m.provider].base
     if m.provider == "gemini":
         # Yeni "AQ." anahtarları Bearer olarak reddedilebiliyor; belgelenen başlık bu.
-        return {"url": f"{base}/models/{m.model}:streamGenerateContent?alt=sse", "json": _gemini_body(messages),
+        body = _gemini_body(messages)
+        if _THINKING_OK and m.key != QUICK:
+            # Düşünme parçaları gösterilmez; modelin çalıştığını belli eder, böylece boşuna yedek çağrılmaz.
+            think: dict = {"includeThoughts": True}
+            if light:
+                think["thinkingLevel"] = "low"
+            body["generationConfig"] = {"thinkingConfig": think}
+        return {"url": f"{base}/models/{m.model}:streamGenerateContent?alt=sse", "json": body,
                 "headers": {"x-goog-api-key": _key(m)}}
     body = {"model": m.model, "messages": messages, "stream": True}
     if m.provider == "anthropic":
@@ -162,11 +182,15 @@ def _request(m: Model, messages: list[dict]) -> dict:
     return {"url": f"{base}/chat/completions", "json": body, "headers": {"Authorization": f"Bearer {_key(m)}"}}
 
 
-async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict]) -> AsyncIterator[str]:
+async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict], light: bool = False) -> AsyncIterator[str]:
+    global _THINKING_OK
     finished = None
-    async with client.stream("POST", **_request(m, messages)) as r:
+    async with client.stream("POST", **_request(m, messages, light)) as r:
         if r.status_code != 200:
             detail = (await r.aread())[:400].decode("utf-8", "replace")
+            if r.status_code == 400 and "think" in detail.lower() and _THINKING_OK:
+                log.warning("düşünme ayarı kabul edilmedi, kapatılıyor: %s", detail)
+                _THINKING_OK = False
             log.warning("model %s -> %s: %s", m.model, r.status_code, detail)
             raise _Try(str(r.status_code))
         async for line in r.aiter_lines():
@@ -189,9 +213,9 @@ async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict])
         log.warning("model %s cevabı uzunluk sınırında kesildi", m.model)
 
 
-async def _pump(client: httpx.AsyncClient, m: Model, messages: list[dict], events: asyncio.Queue) -> None:
+async def _pump(client: httpx.AsyncClient, m: Model, messages: list[dict], events: asyncio.Queue, light: bool) -> None:
     """Bir modeli dinler; olanları (model, tür, değer) olarak kuyruğa yazar."""
-    stream, heard = _stream_one(client, m, messages), False
+    stream, heard = _stream_one(client, m, messages, light), False
     try:
         while True:
             try:
@@ -209,7 +233,8 @@ async def _pump(client: httpx.AsyncClient, m: Model, messages: list[dict], event
         await stream.aclose()
 
 
-async def _race(client: httpx.AsyncClient, chain: list[Model], messages: list[dict], on_text, codes: list[str]) -> tuple[str, Model] | None:
+async def _race(client: httpx.AsyncClient, chain: list[Model], messages: list[dict], on_text, codes: list[str],
+                chat: bool = False) -> tuple[str, Model] | None:
     """Modelleri sırayla dener; susan modeli beklerken sıradakini de başlatır. İlk yazan model cevabı bitirir."""
     events: asyncio.Queue = asyncio.Queue()
     waiting, running = list(chain), {}
@@ -223,13 +248,13 @@ async def _race(client: httpx.AsyncClient, chain: list[Model], messages: list[di
         while waiting or running:
             if not running:
                 m = waiting.pop(0)
-                running[m.key] = asyncio.create_task(_pump(client, m, messages, events))
+                running[m.key] = asyncio.create_task(_pump(client, m, messages, events, chat))
             try:
                 # Düşündüğünü belli eden bir model varken yenisi çağrılmaz.
-                m, kind, value = await asyncio.wait_for(events.get(), HEDGE_WAIT if waiting and not heard else None)
+                m, kind, value = await asyncio.wait_for(events.get(), (CHAT_HEDGE if chat else HEDGE_WAIT) if waiting and not heard else None)
             except asyncio.TimeoutError:
                 m = waiting.pop(0)
-                running[m.key] = asyncio.create_task(_pump(client, m, messages, events))
+                running[m.key] = asyncio.create_task(_pump(client, m, messages, events, chat))
                 continue
             if m.key not in running:
                 continue
@@ -265,10 +290,51 @@ async def _race(client: httpx.AsyncClient, chain: list[Model], messages: list[di
         await asyncio.gather(*running.values(), return_exceptions=True)
 
 
-async def complete(messages: list[dict], key: str | None, on_text, needs_vision: bool = False,
+async def opening(messages: list[dict], on_text) -> tuple[str, str]:
+    """Hızlı ilk söz. ("build", yazı) ya da ("chat", "") döner; olmazsa ("", "") ile sessizce geçilir."""
+    m = next((x for x in available() if x.key == QUICK), None)
+    if not OPENING or not m or _BUSY.get(m.key, 0) > time.monotonic():
+        return "", ""
+    raw = ""
+
+    def split() -> tuple[str, str]:
+        head, _, rest = raw.lstrip().partition("\n")
+        word = head.strip(" *#:.").upper()
+        return {"BUILD": "build", "CHAT": "chat"}.get(word, ""), rest.strip()
+
+    async def listen() -> None:
+        nonlocal raw
+        async with httpx.AsyncClient(timeout=httpx.Timeout(OPENING_ALL, connect=4)) as client:
+            stream = _stream_one(client, m, messages)
+            try:
+                while True:
+                    try:
+                        raw += await asyncio.wait_for(anext(stream), OPENING_FIRST)
+                    except StopAsyncIteration:
+                        return
+                    kind, text = split()
+                    if kind == "chat":
+                        return
+                    if kind and text:
+                        on_text(text)
+            finally:
+                await stream.aclose()
+
+    try:
+        await asyncio.wait_for(listen(), OPENING_ALL)
+    except (_Try, httpx.HTTPError, asyncio.TimeoutError) as e:
+        log.info("açılış yazısı atlandı: %r", e)
+        _BUSY[m.key] = time.monotonic() + 60
+        # Yarım kalan plan gösterilmez; asıl model kendi planını yazar.
+        on_text("")
+        return split()[0], ""
+    return split()
+
+
+async def complete(messages: list[dict], key: str | None, on_text, needs_vision: bool = False, chat: bool = False,
                    client: httpx.AsyncClient | None = None) -> tuple[str, Model]:
     """Cevabı akıtır; on_text(şu ana kadarki bütün metin). (metin, kullanılan model) döner."""
-    chain = _chain(key, needs_vision)
+    chain = _chain(key, needs_vision, chat)
     if not chain:
         raise LlmError("Resim okuyabilen bir model bağlı değil." if needs_vision and available()
                        else "Yapay zekâ anahtarı girilmemiş. Sunucuya GEMINI_API_KEY eklenmeli.")
@@ -282,7 +348,7 @@ async def complete(messages: list[dict], key: str | None, on_text, needs_vision:
                 if not any(c in TEMPORARY for c in codes):
                     break
                 await asyncio.sleep(ROUND_WAIT)
-            if done := await _race(client, chain, messages, on_text, codes):
+            if done := await _race(client, chain, messages, on_text, codes, chat):
                 return done
     finally:
         if own:
