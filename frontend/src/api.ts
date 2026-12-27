@@ -46,6 +46,7 @@ export interface Me {
   used_today: number;
   daily_limit: number;
   version: string;
+  push?: boolean;
 }
 
 export interface Project {
@@ -140,6 +141,10 @@ export const api = {
     req<{ token: string }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<Me>('/me'),
+
+  addPush: (token: string) => req<{ ok: boolean }>('/push', { method: 'POST', body: JSON.stringify({ token }) }),
+  removePush: (token: string) => req<{ ok: boolean }>('/push/remove', { method: 'POST', body: JSON.stringify({ token }) }),
+  testPush: () => req<{ ok: boolean }>('/push/test', { method: 'POST' }),
 
   listProjects: (opts?: { q?: string; archived?: boolean }) => {
     const params = new URLSearchParams();

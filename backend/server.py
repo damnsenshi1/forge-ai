@@ -31,12 +31,13 @@ from starlette.middleware.cors import CORSMiddleware
 import auth
 import draw
 import llm
+import push
 from protocol import clean_path, extract_files, extract_images, local_check, visible_text
 
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -52,6 +53,7 @@ async def ensure_indexes() -> None:
     await db.assets.create_index("project_id")
     await db.assets.create_index("key")
     await db.memories.create_index("user_id")
+    await db.push.create_index("user_id")
 
 
 @asynccontextmanager
@@ -166,6 +168,10 @@ class MemoryEntry(BaseModel):
 
 class MemoryCreate(BaseModel):
     content: str
+
+
+class PushToken(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
 
 
 class MemoryUpdate(BaseModel):
@@ -513,6 +519,26 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
     except Exception:
         log.exception("sıradaki mesaj başlatılamadı")
     job.update(end, next=follow, t=time.time())
+    if not follow:  # sırada iş varsa yalnız sonuncusu haber verilir
+        await announce(user_id, pid, end)
+
+
+async def announce(user_id: str, project_id: str, end: dict) -> None:
+    project = await db.projects.find_one({"id": project_id})
+    if not project or not push.ready():
+        return
+    result = end.get("result") or {}
+    if end["status"] == "error":
+        text = "Cevap yarım kaldı. " + (end.get("error") or "")
+    elif any(f["path"].lower().endswith((".html", ".htm")) for f in result.get("files", [])):
+        text = "Sayfan hazır, önizleyebilirsin."
+    elif result.get("files"):
+        text = "Dosyaların hazır."
+    elif result.get("assistant_message", {}).get("images"):
+        text = "Resmin hazır."
+    else:
+        text = "Cevabın hazır."
+    await push.notify(db, user_id, project["title"], text, project_id)
 
 
 def public_job(job: dict) -> dict:
@@ -558,7 +584,31 @@ async def logout(authorization: Optional[str] = Header(None)):
 @api.get("/me")
 async def me(user: dict = User):
     used = await db.usage.find_one({"_id": f"{user['id']}:{_day()}"})
-    return {"email": user["email"], "used_today": (used or {}).get("count", 0), "daily_limit": daily_limit(), "version": VERSION}
+    return {"email": user["email"], "used_today": (used or {}).get("count", 0), "daily_limit": daily_limit(), "version": VERSION,
+            "push": push.ready()}
+
+
+# ---- Bildirim
+@api.post("/push")
+async def add_push(body: PushToken, user: dict = User):
+    # Aynı telefonda hesap değişirse bildirim yeni hesaba geçer.
+    await db.push.update_one({"_id": body.token}, {"$set": {"user_id": user["id"], "t": _now()}}, upsert=True)
+    return {"ok": True}
+
+
+@api.post("/push/remove")
+async def remove_push(body: PushToken, user: dict = User):
+    await db.push.delete_one({"_id": body.token, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.post("/push/test")
+async def test_push(user: dict = User):
+    if not push.ready():
+        raise HTTPException(400, "Bildirim anahtarı sunucuya girilmemiş.")
+    if not await push.notify(db, user["id"], "Forge", "Bildirimler çalışıyor."):
+        raise HTTPException(502, "Bildirim gönderilemedi. Biraz sonra tekrar dene.")
+    return {"ok": True}
 
 
 @api.get("/models")

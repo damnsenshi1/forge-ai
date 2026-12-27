@@ -15,6 +15,7 @@ import { t, useLocale } from "@/src/i18n";
 import { Mark } from "@/src/Mark";
 import { Markdown } from "@/src/Markdown";
 import { canPreview, SiteThumb } from "@/src/SiteThumb";
+import { push, setOpenProject } from "@/src/notify";
 import { Pictures } from "@/src/Pictures";
 import { theme } from "@/src/theme";
 import { ConfirmSheet, ErrorBox, IconButton, Sheet, SheetRow } from "@/src/ui";
@@ -181,6 +182,8 @@ export default function ChatScreen() {
       const { job_id, user_message } = await api.sendMessage(id, content, images.map((x) => x.asset!.id), d.files);
       setMessages((prev) => [...prev.filter((m) => m.id !== local && m.id !== user_message.id), user_message]);
       void follow(job_id);
+      // İzin, işe yarayacağı anda istenir: ilk istek gönderildikten sonra.
+      void push.sync(true);
     } catch (e: any) {
       // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur, yeni yazılanın önüne.
       setErr(e?.message ?? t("errors.sendFailed"));
@@ -213,6 +216,12 @@ export default function ChatScreen() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, loading]));
+
+  // Bu sohbet ekrandayken kendi bildirimi ötmesin.
+  useFocusEffect(useCallback(() => {
+    setOpenProject(id);
+    return () => setOpenProject(null);
+  }, [id]));
 
   const attempt = async (work: () => Promise<unknown>) => {
     setSheet(null);
@@ -306,7 +315,7 @@ export default function ChatScreen() {
             {messages.filter((m) => !m.queued).map((m) => m.role === "user" ? (
               <UserBubble key={m.id} message={m} />
             ) : (
-              <Reply key={m.id} text={m.content}>
+              <Reply key={m.id} text={m.content} model={m.model}>
                 {!!m.images?.length && <Pictures items={m.images} attempt={attempt} />}
                 <FileCard
                   files={(m.file_ids ?? []).map((f) => files[f]).filter(Boolean)}
@@ -369,7 +378,7 @@ function UserBubble({ message: m, onCancel }: { message: Message; onCancel?: () 
   );
 }
 
-function Reply({ text, children }: { text: string; children?: React.ReactNode }) {
+function Reply({ text, model, children }: { text: string; model?: string | null; children?: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     await Clipboard.setStringAsync(text);
@@ -380,7 +389,7 @@ function Reply({ text, children }: { text: string; children?: React.ReactNode })
     <View style={{ gap: 8 }}>
       <View style={s.author}>
         <Mark size={20} />
-        <Text style={s.authorText}>Forge</Text>
+        <Text style={s.authorText} numberOfLines={1}>Forge{!!model && <Text style={s.by}>{"  "}{t("chat.by", { model })}</Text>}</Text>
         <IconButton icon={copied ? "checkmark" : "copy-outline"} color={copied ? theme.color.success : theme.color.textFaint} label={t("file.copy")} onPress={copy} />
       </View>
       <Markdown text={text} />
@@ -486,6 +495,7 @@ const s = StyleSheet.create({
   userText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24 },
   author: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 28 },
   authorText: { flex: 1, color: theme.color.text, fontFamily: theme.font.strong, fontSize: 15 },
+  by: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13.5 },
   thinking: { color: theme.color.textDim, fontFamily: theme.font.medium, fontSize: 15, flexShrink: 1 },
   seconds: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 14 },
   card: { backgroundColor: theme.color.surface2, borderRadius: theme.radius.lg, overflow: "hidden", marginTop: 8 },

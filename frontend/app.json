@@ -2,7 +2,7 @@
   "expo": {
     "name": "Forge AI",
     "slug": "forge-ai",
-    "version": "2.3.0",
+    "version": "2.4.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "forge",
@@ -22,7 +22,8 @@
       },
       "edgeToEdgeEnabled": true,
       "package": "com.senshilabs.forge",
-      "versionCode": 5
+      "versionCode": 7,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",
@@ -39,7 +40,16 @@
           "resizeMode": "contain",
           "backgroundColor": "#10141A"
         }
-      ]
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification.png",
+          "color": "#FF6B2C",
+          "defaultChannel": "cevap"
+        }
+      ],
+      "./plugins/dark-dialogs"
     ],
     "experiments": {
       "typedRoutes": true

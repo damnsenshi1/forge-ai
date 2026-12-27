@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "223164596666",
+    "project_id": "forge-ai-c0717",
+    "storage_bucket": "forge-ai-c0717.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:223164596666:android:68847a4c42c98eaf105d83",
+        "android_client_info": {
+          "package_name": "com.senshilabs.forge"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA3Gn0s_qRauF9vAU6TCZJ5sVfCXlNJU0A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

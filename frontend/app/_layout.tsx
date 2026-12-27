@@ -6,7 +6,7 @@ import { RedHatText_500Medium } from "@expo-google-fonts/red-hat-text/500Medium"
 import { RedHatText_600SemiBold } from "@expo-google-fonts/red-hat-text/600SemiBold";
 import { useFonts } from "expo-font";
 import { Platform } from "react-native";
-import { Stack } from "expo-router";
+import { router, Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -15,6 +15,7 @@ import { StatusBar } from "expo-status-bar";
 
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
 import { restoreLocale } from "@/src/i18n";
+import { listenTaps, push } from "@/src/notify";
 import { session, useSession } from "@/src/session";
 import { theme } from "@/src/theme";
 
@@ -39,6 +40,13 @@ export default function RootLayout() {
     void restoreLocale();
     void session.restore();
   }, []);
+
+  // Giriş yapılmışsa telefonu bildirime kaydet ve bildirimden gelen sohbeti aç.
+  useEffect(() => {
+    if (!token || !ready || (!loaded && !error)) return;
+    void push.sync(false);
+    return listenTaps((id) => setTimeout(() => router.navigate(`/project/${id}`), 50));
+  }, [token, ready, loaded, error]);
 
   useEffect(() => {
     if (ready && (loaded || error)) {

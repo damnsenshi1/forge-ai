@@ -501,6 +501,58 @@ def test_cloudflare_backs_up_busy_google(forge, monkeypatch):
     assert body["model"] == "@cf/openai/gpt-oss-120b" and body["max_tokens"] == 24000
 
 
+def test_push_when_answer_is_ready(forge, monkeypatch):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    import push
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    sent, gone = [], set()
+
+    def google(req):
+        if req.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "erisim", "expires_in": 3600})
+        body = json.loads(req.content)["message"]
+        if body["token"] in gone:
+            return httpx.Response(404, json={"error": {"status": "NOT_FOUND"}})
+        sent.append((str(req.url), body))
+        return httpx.Response(200, json={"name": "x"})
+
+    monkeypatch.setattr(push, "httpx", type("H", (), {
+        "AsyncClient": lambda **k: _REAL_CLIENT(transport=httpx.MockTransport(google))}))
+    push._access.clear()
+    h, other = signup(forge), signup(forge, "b@x.com")
+    pid = new_project(forge, h)
+    phone, old = "t" * 40, "e" * 40
+    for t in (phone, old):
+        assert forge.post("/api/push", json={"token": t}, headers=h).status_code == 200
+    forge.post("/api/push", json={"token": "b" * 40}, headers=other)
+
+    assert forge.post("/api/push/test", headers=h).status_code == 400 and not forge.get("/api/me", headers=h).json()["push"]
+    ask(forge, h, pid, "anahtarsız da çalışır")
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT", "{bozuk")
+    assert not push.ready()
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT", json.dumps({"project_id": "p1", "client_email": "s@p1", "private_key": pem}))
+    assert forge.get("/api/me", headers=h).json()["push"]
+
+    gone.add(old)
+    forge.ai.replies = [SITE]
+    ask(forge, h, pid, "site yap")
+    time.sleep(.2)
+    assert [m["token"] for _, m in sent] == [phone]  # başkasına ve silinmiş uygulamaya gitmez
+    url, m = sent[0]
+    assert url.endswith("/projects/p1/messages:send") and m["data"] == {"project_id": pid}
+    assert m["notification"]["body"] == "Sayfan hazır, önizleyebilirsin."
+    forge.ai.replies = [500] * 20
+    ask(forge, h, pid, "hata")
+    time.sleep(.2)
+    assert sent[-1][1]["notification"]["body"].startswith("Cevap yarım kaldı.")
+    assert forge.post("/api/push/test", headers=h).status_code == 200
+    forge.post("/api/push/remove", json={"token": phone}, headers=h)
+    assert forge.post("/api/push/test", headers=h).status_code == 502
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"

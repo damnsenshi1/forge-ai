@@ -163,6 +163,14 @@ const tr: Dict = {
   "home.picture.text": "Şöyle bir resim yap: ",
   "model.gpt-oss": "Google yoğunken iyi yedek",
   "model.glm-flash": "Hızlı yedek",
+  "push.channel": "Cevap hazır",
+  "push.row": "Bildirimler",
+  "push.hint": "Cevap hazır olunca haber verir",
+  "push.test": "Deneme bildirimi gönder",
+  "push.sent": "Gönderildi, birazdan gelir",
+  "push.denied": "Telefon izin vermiyor. Telefonun ayarlarından Forge için bildirimi aç.",
+  "push.failed": "Bildirim kaydı yapılamadı. İnternetini kontrol edip tekrar dene.",
+  "chat.by": "{model} yazdı",
 };
 
 const en: Dict = {
@@ -310,6 +318,14 @@ const en: Dict = {
   "home.picture.text": "Make a picture of: ",
   "model.gpt-oss": "Good backup when Google is busy",
   "model.glm-flash": "Fast backup",
+  "push.channel": "Reply ready",
+  "push.row": "Notifications",
+  "push.hint": "Tells you when a reply is ready",
+  "push.test": "Send a test notification",
+  "push.sent": "Sent, it will arrive shortly",
+  "push.denied": "Your phone blocks it. Allow notifications for Forge in the phone settings.",
+  "push.failed": "Could not register for notifications. Check your internet and try again.",
+  "chat.by": "Written by {model}",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };
