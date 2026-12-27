@@ -31,15 +31,19 @@ appId: com.senshilabs.forge
 - extendedWaitUntil: { visible: "Hizmetler", timeout: 30000 }
 - assertVisible: "Halı yıkama"
 - takeScreenshot: 06-onizleme
+- scrollUntilVisible: { element: "Hakkımızda", timeout: 20000 }
+- tapOn: "Hakkımızda"
+# Web sayfası ikinci kez açılınca yazıları erişilebilirlik ağacına düşmeyebiliyor.
+# Bu yüzden sayfa yazısı isteyen adımlar ilk açılışta yapılır; sonrası uygulamanın kendi düğmelerinden okunur.
+- extendedWaitUntil: { visible: "hakkimizda.html", timeout: 20000 }
 - tapOn: { id: "preview-size" }
+- extendedWaitUntil: { visible: "Telefon görünümü", timeout: 10000 }
 - waitForAnimationToEnd: { timeout: 3000 }
 - takeScreenshot: 07-bilgisayar
 - tapOn: { id: "preview-size" }
-- extendedWaitUntil: { visible: "Hizmetler", timeout: 30000 }
-- scrollUntilVisible: { element: "Hakkımızda", timeout: 20000 }
-- tapOn: "Hakkımızda"
-# Yenilenen web sayfasının yazıları erişilebilirlik ağacına geç düşebiliyor; başlıktaki sayfa adına bakılır.
-- extendedWaitUntil: { visible: "hakkimizda.html", timeout: 20000 }
+- extendedWaitUntil: { visible: "Bilgisayar görünümü", timeout: 10000 }
+- waitForAnimationToEnd: { timeout: 3000 }
+- takeScreenshot: 07b-telefon
 - tapOn: { id: "preview-zip" }
 - waitForAnimationToEnd: { timeout: 2000 }
 - takeScreenshot: 08-zip
