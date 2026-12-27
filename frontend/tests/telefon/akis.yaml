@@ -76,6 +76,7 @@ appId: com.senshilabs.forge
 - tapOn: { id: "tab-settings" }
 - extendedWaitUntil: { visible: "Gemini 3.5 Flash Lite", timeout: 20000 }
 - takeScreenshot: 12-ayarlar
+- scrollUntilVisible: { element: { id: "open-memory" }, centerElement: true, timeout: 20000 }
 - tapOn: { id: "open-memory" }
 - extendedWaitUntil: { visible: { id: "memory-input" }, timeout: 10000 }
 - tapOn: { id: "memory-input" }
@@ -84,6 +85,7 @@ appId: com.senshilabs.forge
 - back
 - waitForAnimationToEnd: { timeout: 2000 }
 - back
+- scrollUntilVisible: { element: { id: "open-push" }, centerElement: true, timeout: 20000 }
 - tapOn: { id: "open-push" }
 - extendedWaitUntil: { visible: { id: "push-toggle" }, timeout: 10000 }
 - takeScreenshot: 14-bildirim
