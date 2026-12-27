@@ -63,7 +63,7 @@ async def sahte(client, m, messages):
     etiket = "".join(f'<img class="logo" src="{r}" height="54">' for r in resimler[:2])
     cevap = CEVAP.replace("<header>", "<header>" + etiket)
     for i in range(0, len(cevap), 40):
-        await asyncio.sleep(0.12)
+        await asyncio.sleep(float(os.environ.get("SAHTE_HIZ", "0.12")))
         yield cevap[i:i + 40]
 
 

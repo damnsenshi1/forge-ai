@@ -3,7 +3,7 @@
 set -u
 mkdir -p sonuc
 # Sunucu kapanmazsa emülatör adımı da bitmez.
-python backend/tests/sahte_sunucu.py > sonuc/sunucu.log 2>&1 < /dev/null &
+SAHTE_HIZ=0.5 python backend/tests/sahte_sunucu.py > sonuc/sunucu.log 2>&1 < /dev/null &
 server=$!
 trap 'kill $server' EXIT
 adb install -r frontend/android/app/build/outputs/apk/release/app-release.apk || exit 1
