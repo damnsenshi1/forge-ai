@@ -38,7 +38,8 @@ appId: com.senshilabs.forge
 - extendedWaitUntil: { visible: "Hizmetler", timeout: 30000 }
 - scrollUntilVisible: { element: "Hakkımızda", timeout: 20000 }
 - tapOn: "Hakkımızda"
-- extendedWaitUntil: { visible: "Geri", timeout: 20000 }
+# Yenilenen web sayfasının yazıları erişilebilirlik ağacına geç düşebiliyor; başlıktaki sayfa adına bakılır.
+- extendedWaitUntil: { visible: "hakkimizda.html", timeout: 20000 }
 - tapOn: { id: "preview-zip" }
 - waitForAnimationToEnd: { timeout: 2000 }
 - takeScreenshot: 08-zip
