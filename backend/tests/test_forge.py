@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 
@@ -74,9 +75,7 @@ def forge(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(llm.httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(handler)))
 
-    async def nosleep(_):
-        return None
-    monkeypatch.setattr(llm, "asyncio", type("A", (), {**{k: getattr(llm.asyncio, k) for k in ("wait_for", "TimeoutError", "Event")}, "sleep": staticmethod(nosleep)}))
+    monkeypatch.setattr(llm, "ROUND_WAIT", 0)
     with TestClient(server.app) as c:
         c.ai = ai
         yield c
@@ -214,13 +213,57 @@ def test_silent_model_does_not_block(forge, monkeypatch):
     async def slow(client, m, messages):
         if m.key == "gemini-flash":
             waits.append(1)
-            await llm.asyncio.Event().wait()
+            await asyncio.Event().wait()
         async for x in real(client, m, messages):
             yield x
     monkeypatch.setattr(llm, "_stream_one", slow)
     h = signup(forge)
     job = ask(forge, h, new_project(forge, h), "selam")
     assert job["result"]["assistant_message"]["content"] == "tamam" and waits == [1]
+
+
+def test_silent_model_does_not_hold_the_answer(forge, monkeypatch):
+    """Susan model beklenirken sıradaki de çağrılır; düşünen modelin üstüne yenisi çağrılmaz."""
+    import asyncio
+    monkeypatch.setattr(llm, "HEDGE_WAIT", .05)
+    monkeypatch.setattr(llm, "FIRST_WAIT", 5)
+    started, stopped = [], []
+
+    async def fake(client, m, messages):
+        started.append(m.key)
+        try:
+            if m.key == "gemini-flash":
+                await asyncio.Event().wait()
+            for _ in range(4):
+                await asyncio.sleep(.03)
+                yield ""
+            await asyncio.sleep(.1)
+            yield "mer"
+            yield "haba"
+        finally:
+            if m.key == "gemini-flash":
+                stopped.append(m.key)
+
+    monkeypatch.setattr(llm, "_stream_one", fake)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    done = ask(forge, h, pid, "selam")["result"]["assistant_message"]
+    assert (done["content"], done["model"]) == ("merhaba", "Gemini 3.6 Flash")
+    assert started == ["gemini-flash", "gemini-flash-36"] and stopped == ["gemini-flash"]
+    ask(forge, h, pid, "yine")
+    assert started[2:] == ["gemini-flash-36"]  # susan model bir süre başa alınmaz
+
+
+def test_model_that_breaks_midway_is_replaced(forge, monkeypatch):
+    async def fake(client, m, messages):
+        yield "yarım " if m.key == "gemini-flash" else "tam cevap"
+        if m.key == "gemini-flash":
+            raise llm._Try("stream")
+
+    monkeypatch.setattr(llm, "_stream_one", fake)
+    h = signup(forge)
+    done = ask(forge, h, new_project(forge, h), "selam")["result"]["assistant_message"]
+    assert (done["content"], done["model"]) == ("tam cevap", "Gemini 3.6 Flash")
 
 
 def test_paid_models_hidden_by_default(forge):

@@ -36,7 +36,7 @@ from protocol import clean_path, extract_files, extract_images, local_check, vis
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]

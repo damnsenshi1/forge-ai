@@ -49,9 +49,12 @@ MODELS = [
     Model("gemini-flash", "gemini", "gemini-3.8-flash", "Gemini 3.8 Flash", vision=True),
     Model("gemini-flash-36", "gemini", "gemini-3.6-flash", "Gemini 3.6 Flash", vision=True),
     Model("glm", "openrouter", "z-ai/glm-5.3:free", "GLM 5.3"),
+    Model("nemotron", "openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", "Nemotron 3 Ultra"),
+    Model("particle", "openrouter", "particle-ai/particle-1:free", "Particle 1", vision=True),
     Model("flint", "openrouter", "recursive/flint-v1.1:free", "Flint 1.1"),
     Model("gpt-oss", "cloudflare", "@cf/openai/gpt-oss-120b", "GPT-OSS 120B"),
     Model("glm-flash", "cloudflare", "@cf/zai-org/glm-4.7-flash", "GLM 4.7 Flash"),
+    Model("nemotron-vl", "openrouter", "nvidia/nemotron-3.5-super-vl:free", "Nemotron 3.5 VL", vision=True),
     Model("gemini-lite", "gemini", "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", vision=True),
     Model("claude-sonnet", "anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6", free=False, vision=True),
     Model("claude-opus", "anthropic", "claude-opus-5-6", "Claude Opus 5.6", free=False, vision=True),
@@ -90,6 +93,10 @@ COOLDOWN = 180
 _BUSY: dict[str, float] = {}
 # Cevabın ilk parçası için en uzun bekleme; sonra sıradaki modele geçilir.
 FIRST_WAIT = 45
+# Model bu kadar süre hiç ses vermezse beklerken sıradaki de çağrılır; önce yazan kazanır.
+HEDGE_WAIT = 12
+# Hepsi yoğunsa ikinci turdan önceki ara.
+ROUND_WAIT = 3
 
 
 def _chain(key: str | None, needs_vision: bool) -> list[Model]:
@@ -182,6 +189,82 @@ async def _stream_one(client: httpx.AsyncClient, m: Model, messages: list[dict])
         log.warning("model %s cevabı uzunluk sınırında kesildi", m.model)
 
 
+async def _pump(client: httpx.AsyncClient, m: Model, messages: list[dict], events: asyncio.Queue) -> None:
+    """Bir modeli dinler; olanları (model, tür, değer) olarak kuyruğa yazar."""
+    stream, heard = _stream_one(client, m, messages), False
+    try:
+        while True:
+            try:
+                piece = await asyncio.wait_for(anext(stream), 90 if heard else FIRST_WAIT)
+            except StopAsyncIteration:
+                events.put_nowait((m, "end", ""))
+                return
+            heard = True
+            events.put_nowait((m, "piece", piece))
+    except (_Try, httpx.HTTPError, asyncio.TimeoutError) as e:
+        if not isinstance(e, _Try):
+            log.warning("model %s cevap vermedi: %r", m.model, e)
+        events.put_nowait((m, "fail", str(e) if isinstance(e, _Try) else "network"))
+    finally:
+        await stream.aclose()
+
+
+async def _race(client: httpx.AsyncClient, chain: list[Model], messages: list[dict], on_text, codes: list[str]) -> tuple[str, Model] | None:
+    """Modelleri sırayla dener; susan modeli beklerken sıradakini de başlatır. İlk yazan model cevabı bitirir."""
+    events: asyncio.Queue = asyncio.Queue()
+    waiting, running = list(chain), {}
+    heard: set[str] = set()
+    winner, text = None, ""
+
+    def busy(m: Model) -> None:
+        _BUSY[m.key] = time.monotonic() + COOLDOWN
+
+    try:
+        while waiting or running:
+            if not running:
+                m = waiting.pop(0)
+                running[m.key] = asyncio.create_task(_pump(client, m, messages, events))
+            try:
+                # Düşündüğünü belli eden bir model varken yenisi çağrılmaz.
+                m, kind, value = await asyncio.wait_for(events.get(), HEDGE_WAIT if waiting and not heard else None)
+            except asyncio.TimeoutError:
+                m = waiting.pop(0)
+                running[m.key] = asyncio.create_task(_pump(client, m, messages, events))
+                continue
+            if m.key not in running:
+                continue
+            if kind == "piece":
+                heard.add(m.key)
+                if not winner and value.strip():
+                    winner = m
+                    for key in [k for k in running if k != m.key]:
+                        running.pop(key).cancel()
+                        if key not in heard:
+                            busy(next(x for x in chain if x.key == key))
+                if winner is m:
+                    text += value
+                    on_text(text)
+                continue
+            running.pop(m.key)
+            heard.discard(m.key)
+            if kind == "end":
+                if winner is m:
+                    _BUSY.pop(m.key, None)
+                    return text.strip(), m
+                value = "empty"
+            codes.append(value)
+            if value in TEMPORARY or value == "429":
+                busy(m)
+            if winner is m:  # yarıda kesildi: baştan, sıradaki modelle
+                winner, text = None, ""
+                on_text("")
+        return None
+    finally:
+        for task in running.values():
+            task.cancel()
+        await asyncio.gather(*running.values(), return_exceptions=True)
+
+
 async def complete(messages: list[dict], key: str | None, on_text, needs_vision: bool = False,
                    client: httpx.AsyncClient | None = None) -> tuple[str, Model]:
     """Cevabı akıtır; on_text(şu ana kadarki bütün metin). (metin, kullanılan model) döner."""
@@ -198,40 +281,16 @@ async def complete(messages: list[dict], key: str | None, on_text, needs_vision:
             if turn:
                 if not any(c in TEMPORARY for c in codes):
                     break
-                await asyncio.sleep(3)
-            for m in chain:
-                text = ""
-                try:
-                    stream = _stream_one(client, m, messages)
-                    try:
-                        while True:
-                            wait = 90 if text else FIRST_WAIT
-                            try:
-                                text += await asyncio.wait_for(anext(stream), wait)
-                            except StopAsyncIteration:
-                                break
-                            on_text(text)
-                    finally:
-                        await stream.aclose()
-                    if text.strip():
-                        _BUSY.pop(m.key, None)
-                        return text.strip(), m
-                    codes.append("empty")
-                except (_Try, httpx.HTTPError, asyncio.TimeoutError) as e:
-                    on_text("")
-                    code = str(e) if isinstance(e, _Try) else "network"
-                    if not isinstance(e, _Try):
-                        log.warning("model %s cevap vermedi: %r", m.model, e)
-                    codes.append(code)
-                    if code in TEMPORARY or code == "429":
-                        _BUSY[m.key] = time.monotonic() + COOLDOWN
+                await asyncio.sleep(ROUND_WAIT)
+            if done := await _race(client, chain, messages, on_text, codes):
+                return done
     finally:
         if own:
             await client.aclose()
     if codes and all(c in ("400", "401", "403") for c in codes):
         raise LlmError("Yapay zekâ anahtarı geçersiz görünüyor. Sunucudaki anahtarı kontrol et.")
-    if "429" in codes:
+    if "429" in codes and not any(c in TEMPORARY for c in codes):
         raise LlmError("Ücretsiz yapay zekâ hakkı şu an doldu. Biraz sonra ya da yarın tekrar dene.")
     if "503" in codes:
-        raise LlmError("Google'ın ücretsiz modelleri şu an çok yoğun. Birkaç dakika sonra tekrar dene.")
+        raise LlmError("Ücretsiz modellerin hepsi şu an çok yoğun. Birkaç dakika sonra tekrar dene.")
     raise LlmError("Yapay zekâ şu an cevap vermiyor. Biraz sonra tekrar dene.")
