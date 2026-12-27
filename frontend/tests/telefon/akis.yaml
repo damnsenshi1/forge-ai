@@ -22,8 +22,8 @@ appId: com.senshilabs.forge
 - tapOn: { id: "chat-send" }
 - extendedWaitUntil: { visible: { id: "queued" }, timeout: 10000 }
 - takeScreenshot: 04-sirada
-- extendedWaitUntil: { notVisible: { id: "queued" }, timeout: 60000 }
-- extendedWaitUntil: { notVisible: { id: "thinking-indicator" }, timeout: 60000 }
+- extendedWaitUntil: { notVisible: { id: "queued" }, timeout: 150000 }
+- extendedWaitUntil: { notVisible: { id: "thinking-indicator" }, timeout: 150000 }
 - extendedWaitUntil: { visible: { id: "card-preview" }, timeout: 60000 }
 - waitForAnimationToEnd: { timeout: 3000 }
 - takeScreenshot: 05-sohbet

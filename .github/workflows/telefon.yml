@@ -45,7 +45,7 @@ jobs:
           # Google servisleri yeni açılan emülatörde kendini güncelleyip uygulamayı kapatıyor.
           target: default
           profile: pixel_6
-          disable-animations: false
+          disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: bash frontend/tests/telefon/dene.sh
       - uses: actions/upload-artifact@v4
