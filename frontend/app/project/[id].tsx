@@ -15,6 +15,7 @@ import { t, useLocale } from "@/src/i18n";
 import { Mark } from "@/src/Mark";
 import { Markdown } from "@/src/Markdown";
 import { canPreview, SiteThumb } from "@/src/SiteThumb";
+import { Pictures } from "@/src/Pictures";
 import { theme } from "@/src/theme";
 import { ConfirmSheet, ErrorBox, IconButton, Sheet, SheetRow } from "@/src/ui";
 import { downloadZip, shareZip } from "@/src/zip";
@@ -306,6 +307,7 @@ export default function ChatScreen() {
               <UserBubble key={m.id} message={m} />
             ) : (
               <Reply key={m.id} text={m.content}>
+                {!!m.images?.length && <Pictures items={m.images} attempt={attempt} />}
                 <FileCard
                   files={(m.file_ids ?? []).map((f) => files[f]).filter(Boolean)}
                   site={site && m.id === lastWithFiles ? all : null} images={images}
@@ -394,7 +396,7 @@ function Thinking({ job, uploading }: { job: JobStatus | null; uploading: boolea
     const timer = setInterval(() => setSeconds((n) => n + 1), 1000);
     return () => clearInterval(timer);
   }, []);
-  const doing = uploading ? t("chat.uploading") : job?.phase === "validating" ? t("chat.validating")
+  const doing = uploading ? t("chat.uploading") : job?.phase === "drawing" ? t("chat.drawing") : job?.phase === "validating" ? t("chat.validating")
     : job?.writing.length ? t("chat.writing", { file: job.writing[job.writing.length - 1] })
       : t("chat.thinking");
   return (

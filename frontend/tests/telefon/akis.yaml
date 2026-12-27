@@ -17,7 +17,13 @@ appId: com.senshilabs.forge
 - takeScreenshot: 03-klavye
 - tapOn: { id: "chat-send" }
 - extendedWaitUntil: { visible: { id: "thinking-indicator" }, timeout: 30000 }
-- takeScreenshot: 04-dusunuyor
+- tapOn: { id: "chat-input" }
+- inputText: "Telefonu da buyut"
+- tapOn: { id: "chat-send" }
+- extendedWaitUntil: { visible: { id: "queued" }, timeout: 10000 }
+- takeScreenshot: 04-sirada
+- extendedWaitUntil: { notVisible: { id: "queued" }, timeout: 60000 }
+- extendedWaitUntil: { notVisible: { id: "thinking-indicator" }, timeout: 60000 }
 - extendedWaitUntil: { visible: { id: "card-preview" }, timeout: 60000 }
 - waitForAnimationToEnd: { timeout: 3000 }
 - takeScreenshot: 05-sohbet
@@ -47,6 +53,18 @@ appId: com.senshilabs.forge
 - extendedWaitUntil: { visible: { id: "last-project" }, timeout: 20000 }
 - waitForAnimationToEnd: { timeout: 3000 }
 - takeScreenshot: 10-kaldigin-yer
+- tapOn: { id: "chat-input" }
+- inputText: "Gun batimi resim yap"
+- tapOn: { id: "chat-send" }
+- extendedWaitUntil: { visible: { id: "picture" }, timeout: 40000 }
+- waitForAnimationToEnd: { timeout: 3000 }
+- takeScreenshot: 10b-resim
+- tapOn: { id: "picture" }
+- extendedWaitUntil: { visible: { id: "picture-close" }, timeout: 10000 }
+- takeScreenshot: 10c-tam-ekran
+- tapOn: { id: "picture-close" }
+- tapOn: { id: "chat-back" }
+- extendedWaitUntil: { visible: { id: "tab-chats" }, timeout: 20000 }
 - tapOn: { id: "tab-chats" }
 - extendedWaitUntil: { visible: "Bugün", timeout: 20000 }
 - takeScreenshot: 11-sohbetler

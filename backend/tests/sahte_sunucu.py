@@ -5,15 +5,18 @@ python tests/sahte_sunucu.py  ->  http://localhost:8011   giriş: a@x.com, isted
 import asyncio
 import os
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ.update(ALLOWED_EMAILS="a@x.com", GEMINI_API_KEY="x", OPENROUTER_API_KEY="")
+os.environ.update(ALLOWED_EMAILS="a@x.com", CLOUDFLARE_ACCOUNT_ID="x", CLOUDFLARE_API_TOKEN="x", GEMINI_API_KEY="x", OPENROUTER_API_KEY="")
 
 import uvicorn  # noqa: E402
 from mongomock_motor import AsyncMongoMockClient  # noqa: E402
 
+import draw  # noqa: E402
 import llm  # noqa: E402
 import server  # noqa: E402
 
@@ -52,6 +55,9 @@ Sonraki adımda fiyat listesi ekleyebilirim."""
 
 
 async def sahte(client, m, messages):
+    if "resim yap" in str(messages[-1]["content"]):
+        yield "Resmini çizdim.\n\n===IMAGE: gorseller/manzara.jpg | 1280x720===\nA calm landscape\n===END IMAGE===\n"
+        return
     # Projede resim varsa sayfaya gerçek yoluyla konur.
     resimler = re.findall(r"^- (gorseller/\S+)$", str(messages[-1]["content"]).replace("\\n", "\n"), re.M)
     etiket = "".join(f'<img class="logo" src="{r}" height="54">' for r in resimler[:2])
@@ -61,6 +67,18 @@ async def sahte(client, m, messages):
         yield cevap[i:i + 40]
 
 
+async def sahte_resim(prompt, width=1024, height=1024):
+    """Kod kütüphanesiz düz renk PNG."""
+    await asyncio.sleep(2)
+    satir = b"".join(b"\0" + bytes((255 - y * 160 // height, 120 + y * 60 // height, 60 + y * 120 // height)) * width for y in range(height))
+
+    def parca(tur, veri):
+        return struct.pack(">I", len(veri)) + tur + veri + struct.pack(">I", zlib.crc32(tur + veri))
+    return (b"\x89PNG\r\n\x1a\n" + parca(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + parca(b"IDAT", zlib.compress(satir)) + parca(b"IEND", b""))
+
+
+draw.draw = sahte_resim
 server.db = AsyncMongoMockClient()["t"]
 llm._stream_one = sahte
 uvicorn.run(server.app, host="0.0.0.0", port=8011, log_level="info")

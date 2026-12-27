@@ -29,13 +29,14 @@ from pydantic import BaseModel, Field
 from starlette.middleware.cors import CORSMiddleware
 
 import auth
+import draw
 import llm
-from protocol import clean_path, extract_files, local_check, visible_text
+from protocol import clean_path, extract_files, extract_images, local_check, visible_text
 
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -267,6 +268,29 @@ If the user attaches an image (UI screenshot, error trace, wireframe, mockup, ph
 - Code identifiers and comments may stay in English (industry norm); explanatory prose is in the user's language.
 """
 
+# Yalnız resim üretimi bağlıyken eklenir.
+DRAW_PROMPT = """
+
+# MAKING PICTURES
+You can create real pictures (photo, illustration, poster background, icon). To make one, emit:
+
+===IMAGE: gorseller/short-name.jpg | 1024x1024===
+A detailed English description of the picture: subject, setting, light, composition, style.
+===END IMAGE===
+
+- Whenever the user asks for a picture ("resim yap", "görsel oluştur", "fotoğraf ver", "afiş çiz"), MAKE it; do not answer with code, SVG or a text description. Add one short sentence, nothing else. No "Sonraki adımlar" section for a picture-only answer.
+- When building a page that clearly benefits from photos and the user gave none, you may make up to 2 and use them by path in the HTML.
+- Sizes: square 1024x1024, landscape 1280x720, portrait 768x1024, story 720x1280. At most 4 pictures per reply.
+- The picture model writes text poorly. Avoid words inside pictures; put text on the page with HTML instead. It cannot reproduce logos: use the user's own logo files for that.
+- To change a picture, emit it again with a full new description and a NEW file name (update pages that use it).
+- Never make sexual pictures, pictures of real identifiable people, brand logos or existing characters. Say so briefly if asked.
+"""
+NO_DRAW_PROMPT = """
+
+# PICTURES
+Picture generation is not connected yet. If the user asks you to make a photo or picture, say in one sentence that Resim üretimi henüz bağlı değil; do not fake it with SVG unless they agree.
+"""
+
 DELETE_RE = re.compile(r"^===DELETE:\s*([^\n=]+?)\s*===[ \t]*$", re.MULTILINE)
 
 
@@ -310,7 +334,7 @@ def merged(turn: list[dict]) -> dict:
 
 async def build_messages(user_id: str, project_id: str, turn: list[dict]) -> list[dict]:
     memories = await db.memories.find({"user_id": user_id, "enabled": True}).sort("created_at", 1).to_list(200)
-    system = SYSTEM_PROMPT
+    system = SYSTEM_PROMPT + (DRAW_PROMPT if draw.ready() else NO_DRAW_PROMPT)
     if memories:
         system += ("\n\n# USER MEMORY\nFacts and preferences the user asked you to remember. Apply them silently:\n"
                    + "\n".join(f"- {m['content']}" for m in memories))
@@ -329,7 +353,7 @@ async def build_messages(user_id: str, project_id: str, turn: list[dict]) -> lis
     history.reverse()
 
     now = merged(turn)
-    assets = await db.assets.find({"project_id": project_id}, {"_id": 0, "path": 1}).sort("created_at", 1).to_list(200)
+    assets = await db.assets.find({"project_id": project_id, "old": {"$ne": True}}, {"_id": 0, "path": 1}).sort("created_at", 1).to_list(200)
     text = "\n\n".join(x for x in [
         files_block(await latest_files(project_id)),
         "# PROJECT IMAGES\nReal files you can use by path:\n" + "\n".join(f"- {a['path']}" for a in assets) if assets else "",
@@ -409,7 +433,8 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
         vision = any(m.get("images") or m.get("image_base64") for m in turn)
         raw, used = await llm.complete(messages, project.get("model"), on_text, needs_vision=vision)
         deletes = [p for p in (clean_path(x) for x in DELETE_RE.findall(raw)) if p]
-        prose, files, broken = extract_files(DELETE_RE.sub("", raw))
+        body, wanted = extract_images(DELETE_RE.sub("", raw))
+        prose, files, broken = extract_files(body)
 
         # Yalnız gerçek bir sorun bulunursa ikinci istek yapılır (ücretsiz hak boşa gitmesin).
         problems = local_check(files) + [f"{p}: dosya yarım kaldı" for p in broken]
@@ -430,16 +455,36 @@ async def run_job(job: dict, user_id: str, project: dict, turn: list[dict]) -> N
             if left:
                 prose += "\n\n⚠️ Şu dosyalarda sorun kalmış olabilir: " + ", ".join(sorted(left)) + ". \"Düzelt\" yazarsan tekrar denerim."
 
+        drawn: list[tuple[dict, bytes]] = []
+        if wanted:
+            job["phase"] = "drawing"
+            results = await asyncio.gather(
+                *(draw.draw(w["prompt"], w["width"], w["height"]) for w in wanted[:draw.MAX_PER_REPLY]), return_exceptions=True)
+            errors = []
+            for w, got in zip(wanted, results):
+                if isinstance(got, bytes) and image_type(got):
+                    drawn.append((w, got))
+                elif isinstance(got, draw.DrawError):
+                    errors.append(str(got))
+                else:
+                    log.error("resim üretimi başarısız: %r", got)
+                    errors.append("Resim şu an üretilemedi. Biraz sonra tekrar dene.")
+            if errors:
+                prose += "\n\n⚠️ " + " ".join(dict.fromkeys(errors))
+
         # Bu sırada proje silindiyse arkasında veri bırakma.
         if not await db.projects.find_one({"id": pid, "user_id": user_id}):
             raise llm.LlmError("Proje silindi.")
 
-        images = {a["path"] for a in await db.assets.find({"project_id": pid}, {"path": 1}).to_list(200)}
+        images = {a["path"] for a in await db.assets.find({"project_id": pid, "old": {"$ne": True}}, {"path": 1}).to_list(200)}
         files = [f for f in files if f["path"] not in images]
         if gone := [p for p in deletes if p in images]:
             await db.assets.delete_many({"project_id": pid, "path": {"$in": gone}})
 
-        answer = Message(project_id=pid, role="assistant", content=prose.strip() or "Dosyalar hazır.", model=used.label)
+        ready = "Dosyalar hazır." if files else "Resmin hazır." if drawn else "Tamam."
+        answer = Message(project_id=pid, role="assistant", content=prose.strip() or ready, model=used.label)
+        for w, data in drawn:
+            answer.images.append(public_asset(await save_asset(pid, w["path"], data)))
         entries = [FileEntry(project_id=pid, message_id=answer.id, **f) for f in files]
         docs = [e.model_dump() for e in entries]
         existing = {f["path"] for f in await latest_files(pid)}
@@ -519,7 +564,7 @@ async def me(user: dict = User):
 @api.get("/models")
 async def list_models(user: dict = User):
     return {"default": llm.default_key(), "models": [
-        {"key": m.key, "provider": llm.PROVIDERS[m.provider].name, "label": m.label, "free": m.free} for m in llm.available()]}
+        {"key": m.key, "provider": llm.PROVIDERS[m.provider].name, "label": m.label, "free": m.free} for m in llm.available()], "pictures": draw.ready()}
 
 
 async def own_project(project_id: str, user: dict) -> dict:
@@ -682,6 +727,18 @@ def public_asset(doc: dict) -> dict:
     return {"id": doc["id"], "path": doc["path"], "url": f"/api/asset/{doc['key']}"}
 
 
+async def save_asset(project_id: str, path: str, data: bytes) -> dict:
+    kind = image_type(data)
+    assert kind
+    # Önizleme resmi oturumsuz yükler; bu yüzden adres tahmin edilemez.
+    doc = {"id": _id(), "key": secrets.token_urlsafe(24), "project_id": project_id, "path": path, "mime": kind[0],
+           "data": data, "created_at": _now()}
+    # Aynı yola yeniden çizilen resim öncekinin yerine geçer; eskisi yalnız eski mesajda görünür.
+    await db.assets.update_many({"project_id": project_id, "path": path}, {"$set": {"old": True}})
+    await db.assets.insert_one(dict(doc))
+    return doc
+
+
 @api.post("/projects/{project_id}/assets")
 async def add_asset(project_id: str, body: AssetCreate, user: dict = User):
     await own_project(project_id, user)
@@ -694,7 +751,7 @@ async def add_asset(project_id: str, body: AssetCreate, user: dict = User):
         raise HTTPException(400, "Bu resim türü desteklenmiyor.")
     if len(data) > MAX_ASSET:
         raise HTTPException(413, "Resim çok büyük. Daha küçük bir resim seç.")
-    taken = {a["path"] for a in await db.assets.find({"project_id": project_id}, {"path": 1}).to_list(200)}
+    taken = {a["path"] for a in await db.assets.find({"project_id": project_id, "old": {"$ne": True}}, {"path": 1}).to_list(200)}
     if len(taken) >= MAX_ASSETS:
         raise HTTPException(400, f"Bir projede en çok {MAX_ASSETS} resim olabilir.")
     name = plain_name(body.name.rsplit(".", 1)[0])
@@ -704,17 +761,13 @@ async def add_asset(project_id: str, body: AssetCreate, user: dict = User):
     while path in taken:
         n += 1
         path = f"gorseller/{name}-{n}.{kind[1]}"
-    # Önizleme resmi oturumsuz yükler; bu yüzden adres tahmin edilemez.
-    doc = {"id": _id(), "key": secrets.token_urlsafe(24), "project_id": project_id, "path": path, "mime": kind[0],
-           "data": data, "created_at": _now()}
-    await db.assets.insert_one(dict(doc))
-    return public_asset(doc)
+    return public_asset(await save_asset(project_id, path, data))
 
 
 @api.get("/projects/{project_id}/assets")
 async def list_assets(project_id: str, user: dict = User):
     await own_project(project_id, user)
-    docs = await db.assets.find({"project_id": project_id}, {"_id": 0, "data": 0}).sort("created_at", 1).to_list(200)
+    docs = await db.assets.find({"project_id": project_id, "old": {"$ne": True}}, {"_id": 0, "data": 0}).sort("created_at", 1).to_list(200)
     return [public_asset(d) for d in docs]
 
 
@@ -726,12 +779,15 @@ async def delete_asset(project_id: str, asset_id: str, user: dict = User):
 
 
 @api.get("/asset/{key}")
-async def asset_file(key: str):
+async def asset_file(key: str, indir: int = 0):
     doc = await db.assets.find_one({"key": key})
     if not doc:
         raise HTTPException(404, "Resim bulunamadı.")
-    return Response(bytes(doc["data"]), media_type=doc["mime"],
-                    headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
+    headers = {"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"}
+    if indir:
+        name = plain_name(doc["path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]) or "resim"
+        headers["Content-Disposition"] = f'attachment; filename="{name}.{image_type(bytes(doc["data"]))[1]}"'
+    return Response(bytes(doc["data"]), media_type=doc["mime"], headers=headers)
 
 
 @api.get("/projects/{project_id}/job")
@@ -783,7 +839,7 @@ async def zip_file(token: str, name: str):
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in await latest_files(project_id):
             z.writestr(f["path"], f["content"])
-        async for a in db.assets.find({"project_id": project_id}):
+        async for a in db.assets.find({"project_id": project_id, "old": {"$ne": True}}):
             z.writestr(a["path"], bytes(a["data"]))
     return Response(buf.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{real}"', "Cache-Control": "no-store"})

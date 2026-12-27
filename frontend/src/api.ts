@@ -127,7 +127,7 @@ export interface JobStatus {
   id: string;
   project_id: string;
   status: 'pending' | 'done' | 'error';
-  phase: 'generating' | 'validating' | 'done' | 'error';
+  phase: 'generating' | 'validating' | 'drawing' | 'done' | 'error';
   partial: string;
   writing: string[];
   result: SendMessageResult | null;

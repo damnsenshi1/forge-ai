@@ -304,6 +304,7 @@ def test_project_kind(forge):
     assert server.project_kind({"main.py"}) == "code"
 
 
+_REAL_CLIENT = httpx.AsyncClient
 PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
 
@@ -379,6 +380,64 @@ def test_messages_sent_while_writing_wait_in_line(forge, monkeypatch):
     texts = [m["content"] for m in forge.get(f"/api/projects/{pid}/messages", headers=h).json()]
     assert texts == ["bir", "cevap 1", "iki", "üç", "cevap 2"]
     assert forge.delete(f"/api/messages/{first['user_message']['id']}", headers=h).status_code == 409
+
+
+PICTURE = """Halı fotoğrafın hazır.
+
+===IMAGE: gorseller/hali.jpg | 1280x720===
+A clean wool carpet in a bright living room, soft daylight
+===END IMAGE===
+"""
+
+
+def test_picture_requests(forge, monkeypatch):
+    import base64
+
+    import draw
+    calls = []
+    status = [200]
+
+    def cloud(req):
+        calls.append(req)
+        if status[0] != 200:
+            return httpx.Response(status[0], text='{"errors":[{"message":"you have used up your daily free allocation of 10,000 neurons"}]}')
+        return httpx.Response(200, json={"result": {"image": PNG.split(",")[1]}, "success": True})
+
+    h = signup(forge)
+    pid = new_project(forge, h)
+    ask(forge, h, pid, "resim yap")
+    assert "not connected" in forge.ai.requests[-1][1]["messages"][0]["content"]
+
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "hesap")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "anahtar")
+    real = draw.draw
+
+    async def through_cloud(*a):
+        async with _REAL_CLIENT(transport=httpx.MockTransport(cloud)) as c:
+            return await real(*a, client=c)
+
+    monkeypatch.setattr(draw, "draw", through_cloud)
+    forge.ai.replies = [PICTURE]
+    done = ask(forge, h, pid, "bana halı resmi ver")["result"]["assistant_message"]
+    assert "MAKING PICTURES" in forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert done["content"] == "Halı fotoğrafın hazır." and done["images"][0]["path"] == "gorseller/hali.jpg"
+    sent = calls[0].content.decode()
+    assert calls[0].url.path.endswith("/accounts/hesap/ai/run/@cf/black-forest-labs/flux-2-klein-4b")
+    assert calls[0].headers["authorization"] == "Bearer anahtar" and "multipart/form-data" in calls[0].headers["content-type"]
+    assert "wool carpet" in sent and "\r\n\r\n1280\r\n" in sent and "\r\n\r\n720\r\n" in sent
+    first = done["images"][0]["url"]
+    assert forge.get(first).content == base64.b64decode(PNG.split(",")[1])
+    assert 'filename="hali.png"' in forge.get(first + "?indir=1").headers["content-disposition"]
+
+    forge.ai.replies = [PICTURE]  # aynı ad: projede tek dosya kalır, eski mesajdaki resim kaybolmaz
+    ask(forge, h, pid, "bir daha")
+    assert len(forge.get(f"/api/projects/{pid}/assets", headers=h).json()) == 1
+    assert forge.get(first).status_code == 200
+
+    status[0] = 429
+    forge.ai.replies = [PICTURE]
+    done = ask(forge, h, pid, "bir tane daha")["result"]["assistant_message"]
+    assert "ücretsiz resim hakkı doldu" in done["content"] and done["images"] == []
 
 
 # ---- ayrıştırma

@@ -13,7 +13,7 @@ import { canPreview, SiteThumb } from "@/src/SiteThumb";
 import { theme } from "@/src/theme";
 import { ErrorBox } from "@/src/ui";
 
-const IDEAS = ["firm", "booking", "prices", "menu", "calc"];
+const IDEAS = ["firm", "picture", "booking", "prices", "menu", "calc"];
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();

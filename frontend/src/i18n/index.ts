@@ -155,6 +155,12 @@ const tr: Dict = {
   "chat.queueCancel": "Sıradan çıkar",
   "chat.placeholderBusy": "Forge yazarken de mesaj atabilirsin…",
   "chat.images": "Resimler",
+  "chat.drawing": "Resim çiziliyor…",
+  "chat.picture": "Forge'un çizdiği resim",
+  "picture.save": "İndir",
+  "picture.share": "Paylaş",
+  "home.picture": "Resim",
+  "home.picture.text": "Şöyle bir resim yap: ",
 };
 
 const en: Dict = {
@@ -294,6 +300,12 @@ const en: Dict = {
   "chat.queueCancel": "Remove from line",
   "chat.placeholderBusy": "You can write while Forge works…",
   "chat.images": "Images",
+  "chat.drawing": "Drawing the picture…",
+  "chat.picture": "Picture made by Forge",
+  "picture.save": "Download",
+  "picture.share": "Share",
+  "home.picture": "Picture",
+  "home.picture.text": "Make a picture of: ",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };

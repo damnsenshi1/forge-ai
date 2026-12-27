@@ -7,6 +7,8 @@ import re
 
 HEAD_RE = re.compile(r"^===FILE:\s*(?P<path>[^\n=]+?)\s*===[ \t]*$", re.MULTILINE)
 END_RE = re.compile(r"^===END FILE===[ \t]*$", re.MULTILINE)
+IMAGE_RE = re.compile(r"^===IMAGE:\s*(?P<path>[^\n|=]+?)\s*(?:\|\s*(?P<w>\d+)\s*[xX×]\s*(?P<h>\d+)\s*)?===[ \t]*\n(?P<prompt>.*?)^===END IMAGE===[ \t]*$",
+                      re.MULTILINE | re.DOTALL)
 FENCE_RE = re.compile(r"\A\s*(?P<fence>`{3,})(?P<lang>[\w+.#-]*)[^\n]*\n(?P<body>.*)\Z", re.DOTALL)
 
 
@@ -16,6 +18,20 @@ def clean_path(raw: str) -> str | None:
     if not parts or ".." in parts or ":" in parts[0]:
         return None
     return "/".join(parts)[:300]
+
+
+def extract_images(raw: str) -> tuple[str, list[dict]]:
+    """Cevabı (resim blokları çıkarılmış cevap, çizilecek resimler) olarak ayırır."""
+    images: dict[str, dict] = {}
+    for m in IMAGE_RE.finditer(raw):
+        path = clean_path(m["path"])
+        prompt = " ".join(m["prompt"].strip().strip("`").split())
+        if not path or not prompt:
+            continue
+        if not re.search(r"\.(jpe?g|png|webp)$", path, re.IGNORECASE):
+            path += ".jpg"
+        images[path] = {"path": path, "prompt": prompt, "width": int(m["w"] or 1024), "height": int(m["h"] or 1024)}
+    return IMAGE_RE.sub("", raw), list(images.values())
 
 
 def _split_block(block: str, closed: bool) -> tuple[str, str, str, bool]:
@@ -61,8 +77,8 @@ def extract_files(raw: str) -> tuple[str, list[dict], list[str]]:
 def visible_text(partial: str) -> tuple[str, list[str]]:
     """Akış sürerken gösterilecek yazı ve o ana dek başlanan dosyalar."""
     paths = [p for p in (clean_path(h["path"]) for h in HEAD_RE.finditer(partial)) if p]
-    first = partial.find("===FILE:")
-    return (partial if first < 0 else partial[:first]).strip(), paths
+    heads = [i for i in (partial.find("===FILE:"), partial.find("===IMAGE:")) if i >= 0]
+    return (partial[: min(heads)] if heads else partial).strip(), paths
 
 
 def local_check(files: list[dict]) -> list[str]:
