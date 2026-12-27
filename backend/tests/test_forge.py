@@ -271,6 +271,39 @@ def test_attachments_and_memory_reach_the_model(forge):
     assert "ek içeriği" not in forge.get(f"/api/projects/{pid}/messages", headers=h).text
 
 
+def test_zip_download(forge):
+    import io
+    import zipfile
+    h = signup(forge)
+    pid = new_project(forge, h)
+    assert forge.post(f"/api/projects/{pid}/zip", headers=h).status_code == 400
+    forge.ai.replies = [SITE]
+    ask(forge, h, pid, "Halı yıkama sitesi ığüşöç")
+    assert forge.post(f"/api/projects/{pid}/zip").status_code == 401
+    other = signup(forge, "b@x.com")
+    assert forge.post(f"/api/projects/{pid}/zip", headers=other).status_code == 404
+    link = forge.post(f"/api/projects/{pid}/zip", headers=h).json()
+    assert link["name"] == "hali-yikama-sitesi-igusoc.zip"
+    r = forge.get(link["path"])  # tarayıcı oturumsuz açar
+    assert r.headers["content-type"] == "application/zip"
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert z.read("index.html").decode().strip() == "<h1>Merhaba</h1>" and len(z.namelist()) == 2
+    token = link["path"].split("/")[3]
+    server.ZIP_LINKS[token] = (*server.ZIP_LINKS[token][:2], 0)
+    assert forge.get(link["path"]).status_code == 404
+
+
+def test_project_kind(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    assert forge.get("/api/projects", headers=h).json()[0]["kind"] == "chat"
+    forge.ai.replies = [SITE]
+    ask(forge, h, pid, "site")
+    assert forge.get("/api/projects", headers=h).json()[0]["kind"] == "site"
+    assert server.project_kind({"lib/main.dart", "web/index.html"}) == "mobile"
+    assert server.project_kind({"main.py"}) == "code"
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"

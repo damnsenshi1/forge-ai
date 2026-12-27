@@ -1,4 +1,10 @@
 import * as NavigationBar from "expo-navigation-bar";
+import { RedHatDisplay_700Bold } from "@expo-google-fonts/red-hat-display/700Bold";
+import { RedHatMono_400Regular } from "@expo-google-fonts/red-hat-mono/400Regular";
+import { RedHatText_400Regular } from "@expo-google-fonts/red-hat-text/400Regular";
+import { RedHatText_500Medium } from "@expo-google-fonts/red-hat-text/500Medium";
+import { RedHatText_600SemiBold } from "@expo-google-fonts/red-hat-text/600SemiBold";
+import { useFonts } from "expo-font";
 import { Platform } from "react-native";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
@@ -19,7 +25,12 @@ import { theme } from "@/src/theme";
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
-  const [loaded, error] = useIconFonts();
+  const [icons, iconError] = useIconFonts();
+  const [text, textError] = useFonts({
+    RedHatDisplay_700Bold, RedHatMono_400Regular, RedHatText_400Regular, RedHatText_500Medium, RedHatText_600SemiBold,
+  });
+  const loaded = icons && text;
+  const error = iconError || textError;
   const { ready, token } = useSession();
 
   useEffect(() => {
@@ -55,6 +66,7 @@ export default function RootLayout() {
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="project/[id]" />
             <Stack.Screen name="file/[fileId]" />
+            <Stack.Screen name="preview/[id]" />
           </Stack.Protected>
           <Stack.Protected guard={!token}>
             <Stack.Screen name="login" />

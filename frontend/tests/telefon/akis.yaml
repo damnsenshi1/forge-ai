@@ -1,0 +1,60 @@
+# Emülatörde baştan sona deneme (Maestro). Sahte sunucuyla çalışır.
+appId: com.senshilabs.forge
+---
+- launchApp
+- extendedWaitUntil: { visible: { id: "login-email" }, timeout: 60000 }
+- takeScreenshot: 01-giris
+- tapOn: { id: "login-email" }
+- inputText: "a@x.com"
+- tapOn: { id: "login-password" }
+- inputText: "sifre1234"
+- hideKeyboard
+- tapOn: { id: "login-submit" }
+- extendedWaitUntil: { visible: { id: "idea-firm" }, timeout: 60000 }
+- takeScreenshot: 02-anasayfa
+- tapOn: { id: "idea-firm" }
+- inputText: "Nikfer"
+- takeScreenshot: 03-klavye
+- tapOn: { id: "chat-send" }
+- extendedWaitUntil: { visible: { id: "thinking-indicator" }, timeout: 30000 }
+- takeScreenshot: 04-dusunuyor
+- extendedWaitUntil: { visible: { id: "card-preview" }, timeout: 60000 }
+- waitForAnimationToEnd: { timeout: 3000 }
+- takeScreenshot: 05-sohbet
+- tapOn: { id: "chat-preview" }
+- extendedWaitUntil: { visible: "Hizmetler", timeout: 30000 }
+- assertVisible: "Halı yıkama"
+- takeScreenshot: 06-onizleme
+- tapOn: { id: "preview-size" }
+- waitForAnimationToEnd: { timeout: 3000 }
+- takeScreenshot: 07-bilgisayar
+- tapOn: { id: "preview-size" }
+- extendedWaitUntil: { visible: "Hizmetler", timeout: 30000 }
+- scrollUntilVisible: { element: "Hakkımızda", timeout: 20000 }
+- tapOn: "Hakkımızda"
+- extendedWaitUntil: { visible: "Geri", timeout: 20000 }
+- tapOn: { id: "preview-zip" }
+- waitForAnimationToEnd: { timeout: 2000 }
+- takeScreenshot: 08-zip
+- tapOn: { id: "zip-share" }
+- waitForAnimationToEnd: { timeout: 8000 }
+- takeScreenshot: 09-paylas
+- back
+- waitForAnimationToEnd: { timeout: 2000 }
+- tapOn: { id: "preview-close" }
+- extendedWaitUntil: { visible: { id: "chat-back" }, timeout: 20000 }
+- tapOn: { id: "chat-back" }
+- extendedWaitUntil: { visible: { id: "last-project" }, timeout: 20000 }
+- waitForAnimationToEnd: { timeout: 3000 }
+- takeScreenshot: 10-kaldigin-yer
+- tapOn: { id: "tab-chats" }
+- extendedWaitUntil: { visible: "Bugün", timeout: 20000 }
+- takeScreenshot: 11-sohbetler
+- tapOn: { id: "tab-settings" }
+- extendedWaitUntil: { visible: "Gemini 3.5 Flash Lite", timeout: 20000 }
+- takeScreenshot: 12-ayarlar
+- tapOn: { id: "open-memory" }
+- extendedWaitUntil: { visible: { id: "memory-input" }, timeout: 10000 }
+- tapOn: { id: "memory-input" }
+- inputText: "Denizli"
+- takeScreenshot: 13-hafiza

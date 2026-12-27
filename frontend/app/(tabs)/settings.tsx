@@ -1,336 +1,210 @@
 import { useCallback, useState } from "react";
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  TextInput,
-  Switch,
-  ActivityIndicator,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
+import { LinearGradient } from "expo-linear-gradient";
 import Constants from "expo-constants";
+import * as Haptics from "expo-haptics";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { theme } from "@/src/theme";
 import { api, type Me, type MemoryEntry, type ModelInfo } from "@/src/api";
-import { session } from "@/src/session";
 import { t, useLocale, type Locale } from "@/src/i18n";
+import { getModel, saveModel } from "@/src/prefs";
+import { session } from "@/src/session";
+import { theme } from "@/src/theme";
+import { EmberButton, ErrorBox, IconButton, Sheet, SheetRow, type IconName } from "@/src/ui";
+
+const LANGS: Record<Locale, string> = { tr: "Türkçe", en: "English" };
+
+/** Bilinen modellerin kısa açıklaması; bilinmeyende ücret durumu yazar. */
+export function modelNote(m: ModelInfo): string {
+  const note = t(`model.${m.key}`);
+  return note.startsWith("model.") ? t(m.free ? "settings.free" : "settings.paid") : note;
+}
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const [locale, setLocale] = useLocale();
   const [me, setMe] = useState<Me | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [model, setModel] = useState<string | null>(null);
+  const [memory, setMemory] = useState<MemoryEntry[]>([]);
+  const [open, setOpen] = useState<"memory" | "language" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
-  useFocusEffect(useCallback(() => {
-    api.me().then(setMe).catch(() => {});
-    api.listModels().then((r) => setModels(r.models)).catch(() => {});
-  }, []));
+  const load = useCallback(async () => {
+    try {
+      const [m, list, notes, saved] = await Promise.all([api.me(), api.listModels(), api.listMemory(), getModel()]);
+      setMe(m);
+      setModels(list.models);
+      setMemory(notes);
+      setModel(list.models.some((x) => x.key === saved) ? saved : list.default);
+      setErr(null);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.loadFailed"));
+    }
+  }, []);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const logout = async () => {
     await api.logout().catch(() => {});
     await session.clear();
   };
 
+  const name = me?.email.split("@")[0] ?? "";
+  const used = me ? Math.min(1, me.used_today / Math.max(1, me.daily_limit)) : 0;
+
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Text style={styles.eyebrow}>{t("brand.eyebrow")}</Text>
-        <Text style={styles.title}>{t("settings.title")}</Text>
-      </View>
-      <ScrollView contentContainerStyle={{ padding: theme.space.lg, paddingBottom: 140 }}>
-        <Section title={t("settings.section.account")}>
-          <Row icon="person-outline" label={t("settings.row.email")} value={me?.email ?? "…"} />
-          <Row icon="flash-outline" label={t("settings.row.usage")} value={me ? `${me.used_today} / ${me.daily_limit}` : "…"} />
-          <Row icon="pulse-outline" label={t("settings.row.version")} value={Constants.expoConfig?.version ?? ""} />
-          <Pressable testID="logout" onPress={logout} style={styles.row}>
-            <View style={styles.rowLeft}>
-              <Ionicons name="log-out-outline" size={16} color={theme.color.error} />
-              <Text style={[styles.rowLabel, { color: theme.color.error }]}>{t("settings.logout")}</Text>
-            </View>
-          </Pressable>
-        </Section>
+    <View style={[s.root, { paddingTop: insets.top }]}>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: theme.space.page, paddingTop: 14, paddingBottom: 28 }}>
+        <Text style={s.title}>{t("settings.title")}</Text>
+        {err && <ErrorBox text={err} onRetry={load} testID="settings-error" style={{ marginBottom: 14 }} />}
 
-        <Section title={t("settings.section.model")}>
-          {models.map((m) => (
-            <Row key={m.key} icon="hardware-chip-outline" label={m.label} value={m.free ? t("settings.free") : t("settings.paid")} />
+        <View style={[s.card, { padding: 16 }]}>
+          <View style={s.who}>
+            <View style={s.avatar}><Text style={s.letter}>{name.charAt(0).toLocaleUpperCase(locale) || "·"}</Text></View>
+            <View style={{ flex: 1 }}>
+              <Text style={s.name} numberOfLines={1}>{me?.email ?? "…"}</Text>
+              <Text style={s.note}>{t("settings.account")}</Text>
+            </View>
+          </View>
+          <View style={s.usage}>
+            <Text style={s.label}>{t("settings.row.usage")}</Text>
+            <Text style={s.value}>{me ? `${me.used_today} / ${me.daily_limit}` : "…"}</Text>
+          </View>
+          <View style={s.track}>
+            <LinearGradient colors={theme.ember} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[s.fill, { width: `${used * 100}%`, minWidth: used ? 8 : 0 }]} />
+          </View>
+        </View>
+
+        <Text style={s.section}>{t("settings.model")}</Text>
+        <View style={s.card}>
+          {models.map((m, i) => (
+            <Pressable
+              key={m.key} testID={`default-${m.key}`} accessibilityRole="radio" accessibilityState={{ checked: model === m.key }}
+              onPress={() => { setModel(m.key); void saveModel(m.key); Haptics.selectionAsync().catch(() => {}); }}
+              style={({ pressed }) => [s.row, { minHeight: 66 }, i > 0 && s.line, pressed && { backgroundColor: theme.color.surface3 }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={s.label}>{m.label}</Text>
+                <Text style={s.note}>{modelNote(m)}</Text>
+              </View>
+              <Ionicons name={model === m.key ? "checkmark-circle" : "ellipse-outline"} size={25} color={model === m.key ? theme.color.brand : theme.color.borderStrong} />
+            </Pressable>
           ))}
-        </Section>
+        </View>
 
-        <Section title={t("settings.section.language")}>
-          <View style={styles.row}>
-            <View style={styles.rowLeft}>
-              <Ionicons name="language-outline" size={16} color={theme.color.textDim} />
-              <Text style={styles.rowLabel}>{t("settings.row.language")}</Text>
-            </View>
-            <View style={styles.pillRow}>
-              {(["tr", "en"] as Locale[]).map((l) => {
-                const active = locale === l;
-                return (
-                  <Pressable
-                    key={l}
-                    testID={`language-${l}`}
-                    onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      setLocale(l);
-                    }}
-                    style={[styles.langPill, active && styles.langPillActive]}
-                  >
-                    <Text style={[styles.langPillText, active && styles.langPillTextActive]}>
-                      {l === "tr" ? "TR" : "EN"}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-          <View style={styles.hintRow}>
-            <Ionicons name="information-circle-outline" size={14} color={theme.color.textFaint} />
-            <Text style={styles.hintText}>{t("settings.row.languageHint")}</Text>
-          </View>
-        </Section>
-
-        <MemorySection />
-
-        <Section title={t("settings.section.about")}>
-          <Text style={styles.body}>{t("settings.about.body")}</Text>
-        </Section>
-
+        <Text style={s.section}>{t("settings.app")}</Text>
+        <View style={s.card}>
+          <Row first icon="bookmark-outline" label={t("settings.memory")} value={memory.length ? t("settings.memory.count", { n: memory.length }) : ""} onPress={() => setOpen("memory")} testID="open-memory" />
+          <Row icon="language-outline" label={t("settings.row.language")} value={LANGS[locale]} onPress={() => setOpen("language")} testID="open-language" />
+          <Row icon="information-circle-outline" label={t("settings.row.version")} value={Constants.expoConfig?.version ?? ""} />
+          <Row icon="log-out-outline" label={t("settings.logout")} danger onPress={logout} testID="logout" />
+        </View>
       </ScrollView>
+
+      <Sheet open={open === "language"} onClose={() => setOpen(null)} title={t("settings.row.language")}>
+        {(Object.keys(LANGS) as Locale[]).map((l) => (
+          <SheetRow key={l} testID={`language-${l}`} label={LANGS[l]} selected={l === locale} onPress={() => { setLocale(l); setOpen(null); }} />
+        ))}
+      </Sheet>
+      <Sheet open={open === "memory"} onClose={() => setOpen(null)} title={t("settings.memory")}>
+        <Memory items={memory} reload={async () => setMemory(await api.listMemory())} />
+      </Sheet>
     </View>
   );
 }
 
-function MemorySection() {
-  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+function Row({
+  icon, label, value, onPress, testID, danger, first,
+}: { icon: IconName; label: string; value?: string; onPress?: () => void; testID?: string; danger?: boolean; first?: boolean }) {
+  const inner = (
+    <>
+      <Ionicons name={icon} size={22} color={danger ? theme.color.error : theme.color.textDim} />
+      <Text style={[s.label, { flex: 1 }, danger && { color: theme.color.error }]}>{label}</Text>
+      {!!value && <Text style={s.value}>{value}</Text>}
+      {onPress && !danger && <Ionicons name="chevron-forward" size={18} color={theme.color.textFaint} />}
+    </>
+  );
+  if (!onPress) return <View style={[s.row, !first && s.line]}>{inner}</View>;
+  return (
+    <Pressable testID={testID} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.row, !first && s.line, pressed && { backgroundColor: theme.color.surface3 }]}>
+      {inner}
+    </Pressable>
+  );
+}
+
+function Memory({ items, reload }: { items: MemoryEntry[]; reload: () => Promise<void> }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    api.listMemory().then(setMemories).catch(() => {});
-  }, []);
-  useFocusEffect(useCallback(() => { load(); }, [load]));
-
-  const add = async () => {
-    const content = draft.trim();
-    if (!content || busy) return;
+  const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
+    setErr(null);
     try {
-      await api.addMemory(content);
-      setDraft("");
-      load();
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    } catch (e) {
-      console.warn(e);
+      await work();
+      await reload();
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     } finally {
       setBusy(false);
     }
   };
 
-  const toggle = async (m: MemoryEntry) => {
-    try {
-      await api.updateMemory(m.id, { enabled: !m.enabled });
-      load();
-    } catch (e) {
-      console.warn(e);
-    }
-  };
-
-  const remove = async (m: MemoryEntry) => {
-    try {
-      await api.deleteMemory(m.id);
-      load();
-    } catch (e) {
-      console.warn(e);
-    }
-  };
-
   return (
-    <Section title={t("settings.section.memory")}>
-      <View style={styles.hintRow}>
-        <Ionicons name="bulb-outline" size={14} color={theme.color.textFaint} />
-        <Text style={styles.hintText}>{t("settings.memory.hint")}</Text>
-      </View>
-      <View style={styles.memoryInputRow}>
+    <View style={{ paddingHorizontal: 12, gap: 12 }}>
+      <Text style={[s.note, { lineHeight: 20 }]}>{t("settings.memory.hint")}</Text>
+      <View style={s.memoryAdd}>
         <TextInput
-          testID="memory-input"
-          value={draft}
-          onChangeText={setDraft}
-          placeholder={t("settings.memory.placeholder")}
-          placeholderTextColor={theme.color.textFaint}
-          style={styles.memoryInput}
-          maxLength={500}
+          testID="memory-input" value={draft} onChangeText={setDraft} maxLength={500} placeholder={t("settings.memory.placeholder")}
+          placeholderTextColor={theme.color.textFaint} style={[s.memoryInput, Platform.OS === "web" && ({ outlineStyle: "none" } as any)]}
         />
-        <Pressable
-          testID="memory-add"
-          onPress={add}
-          disabled={busy || !draft.trim()}
-          style={[styles.memoryAddBtn, (busy || !draft.trim()) && { opacity: 0.4 }]}
-        >
-          {busy ? (
-            <ActivityIndicator size="small" color="#fff" />
-          ) : (
-            <Text style={styles.memoryAddText}>{t("settings.memory.add")}</Text>
-          )}
-        </Pressable>
+        <EmberButton
+          testID="memory-add" label={t("settings.memory.add")} disabled={!draft.trim()} busy={busy} style={{ height: 50 }}
+          onPress={() => run(async () => { await api.addMemory(draft.trim()); setDraft(""); })}
+        />
       </View>
-      {memories.length === 0 ? (
-        <Text style={styles.memoryEmpty}>{t("settings.memory.empty")}</Text>
+      {err && <ErrorBox text={err} />}
+      {items.length === 0 ? (
+        <Text style={[s.note, { paddingBottom: 8 }]}>{t("settings.memory.empty")}</Text>
       ) : (
-        memories.map((m) => (
-          <View key={m.id} style={styles.row}>
-            <View style={styles.rowLeft}>
+        <View>
+          {items.map((m) => (
+            <View key={m.id} style={s.memory}>
               <Switch
-                testID={`memory-toggle-${m.id}`}
-                value={m.enabled}
-                onValueChange={() => toggle(m)}
-                trackColor={{ true: theme.color.brand, false: theme.color.surface4 }}
-                thumbColor="#fff"
+                testID={`memory-toggle-${m.id}`} value={m.enabled} accessibilityLabel={m.content} thumbColor="#fff"
+                trackColor={{ true: theme.color.brand, false: theme.color.surface4 }} onValueChange={() => run(() => api.updateMemory(m.id, { enabled: !m.enabled }))}
               />
-              <Text
-                style={[styles.memoryText, !m.enabled && { color: theme.color.textFaint }]}
-                numberOfLines={2}
-              >
-                {m.content}
-              </Text>
+              <Text style={[s.memoryText, !m.enabled && { color: theme.color.textFaint }]}>{m.content}</Text>
+              <IconButton icon="trash-outline" label={t("common.delete")} testID={`memory-delete-${m.id}`} onPress={() => run(() => api.deleteMemory(m.id))} />
             </View>
-            <Pressable testID={`memory-delete-${m.id}`} onPress={() => remove(m)} hitSlop={10}>
-              <Ionicons name="trash-outline" size={18} color={theme.color.textFaint} />
-            </Pressable>
-          </View>
-        ))
+          ))}
+        </View>
       )}
-    </Section>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <View style={{ marginBottom: theme.space.xl }}>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      <View style={styles.sectionCard}>{children}</View>
     </View>
   );
 }
 
-function Row({ icon, label, value }: { icon: any; label: string; value: string }) {
-  return (
-    <View style={styles.row}>
-      <View style={styles.rowLeft}>
-        <Ionicons name={icon} size={16} color={theme.color.textDim} />
-        <Text style={styles.rowLabel}>{label}</Text>
-      </View>
-      <Text style={styles.rowValue} numberOfLines={1}>{value}</Text>
-    </View>
-  );
-}
-
-const styles = StyleSheet.create({
+const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
-  header: {
-    paddingHorizontal: theme.space.lg,
-    paddingTop: theme.space.md,
-    paddingBottom: theme.space.md,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.color.divider,
-  },
-  eyebrow: { color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700" },
-  title: {
-    color: theme.color.text, fontSize: theme.type.xxxl, fontWeight: "700",
-    letterSpacing: -0.5, marginTop: 2,
-  },
-  sectionTitle: {
-    color: theme.color.textDim, fontSize: 11, fontWeight: "700", letterSpacing: 1.5,
-    marginBottom: theme.space.sm, marginLeft: 4,
-  },
-  sectionCard: {
-    backgroundColor: theme.color.surface2,
-    borderRadius: theme.radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-    overflow: "hidden",
-  },
-  row: {
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 14,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.color.divider,
-  },
-  rowLeft: { flexDirection: "row", alignItems: "center", gap: 10, flex: 1 },
-  rowLabel: { color: theme.color.text, fontSize: theme.type.base, fontWeight: "600" },
-  rowValue: { color: theme.color.textDim, fontSize: theme.type.base, flexShrink: 1, marginLeft: 12 },
-  body: {
-    padding: theme.space.md,
-    color: theme.color.textDim,
-    fontSize: theme.type.base,
-    lineHeight: 22,
-  },
-  pillRow: { flexDirection: "row", gap: 6 },
-  langPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.color.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  langPillActive: {
-    backgroundColor: theme.color.brandSoft,
-    borderColor: theme.color.brand,
-  },
-  langPillText: {
-    color: theme.color.textDim, fontSize: 11, fontWeight: "700", letterSpacing: 1,
-  },
-  langPillTextActive: { color: theme.color.brandGlow },
-  hintRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 10,
-  },
-  hintText: { color: theme.color.textFaint, fontSize: theme.type.sm, flex: 1 },
-
-  memoryInputRow: {
-    flexDirection: "row",
-    gap: theme.space.sm,
-    paddingHorizontal: theme.space.md,
-    paddingBottom: theme.space.md,
-    alignItems: "center",
-  },
-  memoryInput: {
-    flex: 1,
-    backgroundColor: theme.color.surface,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 10,
-    color: theme.color.text,
-    fontSize: theme.type.base,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  memoryAddBtn: {
-    backgroundColor: theme.color.brand,
-    borderRadius: theme.radius.md,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 10,
-    alignItems: "center",
-    justifyContent: "center",
-    minWidth: 60,
-  },
-  memoryAddText: { color: "#fff", fontWeight: "700", fontSize: theme.type.sm },
-  memoryEmpty: {
-    color: theme.color.textFaint,
-    fontSize: theme.type.sm,
-    paddingHorizontal: theme.space.md,
-    paddingBottom: theme.space.md,
-  },
-  memoryText: { color: theme.color.text, fontSize: theme.type.sm, flex: 1, lineHeight: 18 },
+  title: { color: theme.color.text, fontFamily: theme.font.title, fontSize: 32, letterSpacing: -0.4, marginBottom: 18 },
+  section: { color: theme.color.text, fontFamily: theme.font.title, fontSize: 18, marginTop: 28, marginBottom: 10 },
+  card: { backgroundColor: theme.color.surface2, borderRadius: theme.radius.lg, overflow: "hidden" },
+  who: { flexDirection: "row", alignItems: "center", gap: 14 },
+  avatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: theme.color.brandSoft, alignItems: "center", justifyContent: "center" },
+  letter: { color: theme.color.brand, fontFamily: theme.font.title, fontSize: 21 },
+  name: { color: theme.color.text, fontFamily: theme.font.strong, fontSize: 16 },
+  usage: { flexDirection: "row", justifyContent: "space-between", marginTop: 20, marginBottom: 9 },
+  track: { height: 6, borderRadius: 3, backgroundColor: theme.color.surface4, overflow: "hidden" },
+  fill: { height: 6, borderRadius: 3 },
+  row: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 58, paddingHorizontal: 16, paddingVertical: 8 },
+  line: { borderTopWidth: 1, borderTopColor: theme.color.border },
+  label: { color: theme.color.text, fontFamily: theme.font.medium, fontSize: 16 },
+  value: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 15 },
+  note: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 14, marginTop: 1 },
+  memoryAdd: { flexDirection: "row", gap: 8 },
+  memoryInput: { flex: 1, height: 50, borderRadius: theme.radius.md, backgroundColor: theme.color.surface3, paddingHorizontal: 14, color: theme.color.text, fontFamily: theme.font.body, fontSize: 16 },
+  memory: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56 },
+  memoryText: { flex: 1, color: theme.color.text, fontFamily: theme.font.body, fontSize: 15, lineHeight: 21 },
 });

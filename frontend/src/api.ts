@@ -57,6 +57,7 @@ export interface Project {
   file_count: number;
   archived: boolean;
   model: string;
+  kind?: 'site' | 'mobile' | 'code' | 'chat';
 }
 
 export interface ModelInfo {
@@ -135,10 +136,10 @@ export const api = {
     return req<Project[]>(`/projects${qs ? `?${qs}` : ''}`);
   },
   getProject: (id: string) => req<Project>(`/projects/${id}`),
-  createProject: (title?: string) =>
+  createProject: (title?: string, model?: string | null) =>
     req<Project>('/projects', {
       method: 'POST',
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, model: model || null }),
     }),
   updateProject: (id: string, patch: { title?: string; archived?: boolean; model?: string }) =>
     req<Project>(`/projects/${id}`, {
@@ -171,6 +172,8 @@ export const api = {
 
   listFiles: (projectId: string) =>
     req<FileEntry[]>(`/projects/${projectId}/files`),
+  zipLink: (projectId: string) =>
+    req<{ path: string; name: string }>(`/projects/${projectId}/zip`, { method: 'POST' }),
   getFile: (fileId: string) => req<FileEntry>(`/files/${fileId}`),
   updateFile: (fileId: string, content: string) =>
     req<FileEntry>(`/files/${fileId}`, {

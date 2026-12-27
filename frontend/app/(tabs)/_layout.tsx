@@ -1,72 +1,53 @@
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { BlurView } from "expo-blur";
-import { StyleSheet, View, Platform } from "react-native";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { theme } from "@/src/theme";
 import { t, useLocale } from "@/src/i18n";
+import { theme } from "@/src/theme";
+import type { IconName } from "@/src/ui";
+
+const TABS: { name: string; label: string; icon: string; testID: string }[] = [
+  { name: "index", label: "nav.home", icon: "home", testID: "tab-home" },
+  { name: "chats", label: "nav.chats", icon: "chatbubbles", testID: "tab-chats" },
+  { name: "settings", label: "nav.settings", icon: "settings", testID: "tab-settings" },
+];
 
 export default function TabsLayout() {
   useLocale();
-  const insets = useSafeAreaInsets();
-  const bottom = Math.max(insets.bottom, 10);
+  const bottom = Math.max(useSafeAreaInsets().bottom, 8);
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: theme.color.brand,
+        sceneStyle: { backgroundColor: theme.color.surface },
+        tabBarActiveTintColor: theme.color.text,
         tabBarInactiveTintColor: theme.color.textFaint,
-        tabBarShowLabel: true,
-        tabBarLabelStyle: { fontSize: 11, fontWeight: "600", marginTop: 2 },
+        tabBarHideOnKeyboard: true,
+        tabBarLabelStyle: { fontFamily: theme.font.medium, fontSize: 12, marginTop: 2 },
         tabBarStyle: {
-          position: "absolute",
-          borderTopColor: theme.color.border,
-          borderTopWidth: StyleSheet.hairlineWidth,
-          backgroundColor:
-            Platform.OS === "ios" ? "transparent" : "rgba(10,10,10,0.94)",
-          elevation: 0,
-          height: 60 + bottom,
-          paddingTop: 6,
-          paddingBottom: bottom,
+          backgroundColor: theme.color.surface2, borderTopColor: theme.color.border, borderTopWidth: 1, elevation: 0,
+          height: 62 + bottom, paddingTop: 7, paddingBottom: bottom,
         },
-        tabBarBackground: () =>
-          Platform.OS === "ios" ? (
-            <BlurView tint="dark" intensity={80} style={StyleSheet.absoluteFill} />
-          ) : (
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                { backgroundColor: "rgba(10,10,10,0.96)" },
-              ]}
-            />
-          ),
       }}
-      screenListeners={{
-        tabPress: () => { Haptics.selectionAsync().catch(() => {}); },
-      }}
+      screenListeners={{ tabPress: () => { Haptics.selectionAsync().catch(() => {}); } }}
     >
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: t("nav.chats"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="chatbubbles-outline" size={size} color={color} />
-          ),
-          tabBarButtonTestID: "tab-chats",
-        }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: t("nav.settings"),
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="settings-outline" size={size} color={color} />
-          ),
-          tabBarButtonTestID: "tab-settings",
-        }}
-      />
+      {TABS.map((x) => (
+        <Tabs.Screen
+          key={x.name}
+          name={x.name}
+          options={{
+            title: t(x.label),
+            tabBarButtonTestID: x.testID,
+            tabBarIcon: ({ focused }) => (
+              <Ionicons
+                name={(focused ? x.icon : `${x.icon}-outline`) as IconName} size={24}
+                color={focused ? theme.color.brand : theme.color.textFaint}
+              />
+            ),
+          }}
+        />
+      ))}
     </Tabs>
   );
 }

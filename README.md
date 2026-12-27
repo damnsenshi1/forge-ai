@@ -24,3 +24,8 @@ cd backend && pip install -r requirements-dev.txt && python -m pytest -q
 cp .env.example .env && uvicorn server:app --port 8001
 cd frontend && yarn install && EXPO_PUBLIC_BACKEND_URL=http://localhost:8001 yarn web
 ```
+
+## Denemeler
+- `cd backend && python -m pytest -q`: sunucu
+- `cd frontend && yarn test`: önizleme sayfasının kurulması
+- `Telefon denemesi` iş akışı: uygulamayı Android emülatöründe `backend/tests/sahte_sunucu.py` ile baştan sona dener

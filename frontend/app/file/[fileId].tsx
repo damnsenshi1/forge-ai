@@ -105,10 +105,10 @@ export default function FileViewer() {
 
       <View style={styles.metaRow}>
         <View style={styles.langChip}>
-          <Text style={styles.langChipText}>{file.language.toUpperCase()}</Text>
+          <Text style={styles.langChipText}>{file.language}</Text>
         </View>
         <Text style={styles.metaText}>
-          {t("file.lines", { n: lines.length })} · {t("file.chars", { n: file.content.length })}
+          {t("file.lines", { n: lines.length })}
         </Text>
         <View style={{ flex: 1 }} />
         {editing ? (
@@ -132,11 +132,11 @@ export default function FileViewer() {
               ]}
             >
               {saving ? (
-                <ActivityIndicator size="small" color="#fff" />
+                <ActivityIndicator size="small" color={theme.color.onBrand} />
               ) : (
-                <Ionicons name="checkmark" size={14} color="#fff" />
+                <Ionicons name="checkmark" size={14} color={theme.color.onBrand} />
               )}
-              <Text style={[styles.copyBtnText, { color: "#fff" }]}>{t("file.save")}</Text>
+              <Text style={[styles.copyBtnText, { color: theme.color.onBrand }]}>{t("file.save")}</Text>
             </Pressable>
           </>
         ) : (
@@ -152,9 +152,9 @@ export default function FileViewer() {
             <Ionicons
               name={saved ? "checkmark" : "create-outline"}
               size={14}
-              color={saved ? "#fff" : theme.color.text}
+              color={saved ? theme.color.onBrand : theme.color.text}
             />
-            <Text style={[styles.copyBtnText, saved && { color: "#fff" }]}>
+            <Text style={[styles.copyBtnText, saved && { color: theme.color.onBrand }]}>
               {saved ? t("file.saved") : t("file.edit")}
             </Text>
           </Pressable>
@@ -171,9 +171,9 @@ export default function FileViewer() {
           <Ionicons
             name={copied ? "checkmark" : "copy-outline"}
             size={14}
-            color={copied ? "#fff" : theme.color.text}
+            color={copied ? theme.color.onBrand : theme.color.text}
           />
-          <Text style={[styles.copyBtnText, copied && { color: "#fff" }]}>
+          <Text style={[styles.copyBtnText, copied && { color: theme.color.onBrand }]}>
             {copied ? t("file.copied") : t("file.copy")}
           </Text>
         </Pressable>
@@ -225,10 +225,9 @@ function Header({ title, onBack }: { title: string; onBack: () => void }) {
   return (
     <View style={styles.header}>
       <Pressable onPress={onBack} hitSlop={16} testID="file-back">
-        <Ionicons name="chevron-back" size={26} color={theme.color.text} />
+        <Ionicons name="arrow-back" size={24} color={theme.color.text} />
       </Pressable>
       <View style={{ flex: 1, marginLeft: theme.space.sm }}>
-        <Text style={styles.eyebrow}>DOSYA</Text>
         <Text style={styles.title} numberOfLines={1}>{title}</Text>
       </View>
     </View>
@@ -238,7 +237,7 @@ function Header({ title, onBack }: { title: string; onBack: () => void }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
   centered: { flex: 1, alignItems: "center", justifyContent: "center" },
-  err: { color: theme.color.error, fontSize: theme.type.base },
+  err: { color: theme.color.error, fontSize: 15 },
   header: {
     paddingHorizontal: theme.space.lg,
     paddingTop: theme.space.md,
@@ -248,9 +247,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.color.divider,
   },
-  eyebrow: { color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700" },
   title: {
-    color: theme.color.text, fontSize: theme.type.base, fontWeight: "600",
+    color: theme.color.text, fontSize: 15, fontFamily: theme.font.strong,
     marginTop: 2,
   },
   metaRow: {
@@ -269,26 +267,27 @@ const styles = StyleSheet.create({
     backgroundColor: theme.color.brandSoft,
   },
   langChipText: {
-    color: theme.color.brandGlow, fontSize: 10, fontWeight: "700", letterSpacing: 1,
+    color: theme.color.brand, fontSize: 12, fontFamily: theme.font.strong,
   },
-  metaText: { color: theme.color.textDim, fontSize: 11 },
+  metaText: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 13 },
   copyBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 9,
     borderRadius: theme.radius.pill,
     backgroundColor: theme.color.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.color.border,
   },
-  copyBtnText: { color: theme.color.text, fontSize: 11, fontWeight: "600" },
+  copyBtnText: { color: theme.color.text, fontSize: 13, fontFamily: theme.font.strong },
   codeRow: { flexDirection: "row", alignItems: "flex-start" },
   gutter: {
     color: theme.color.textFaint,
-    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
-    fontSize: 12,
+    fontFamily: theme.font.code,
+    fontSize: 13,
+    lineHeight: 20,
     minWidth: 36,
     textAlign: "right",
     marginRight: theme.space.md,
@@ -296,16 +295,16 @@ const styles = StyleSheet.create({
   },
   code: {
     color: theme.color.text,
-    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
-    fontSize: 12,
-    lineHeight: 18,
+    fontFamily: theme.font.code,
+    fontSize: 13,
+    lineHeight: 20,
   },
   editor: {
     flex: 1,
     color: theme.color.text,
-    fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
-    fontSize: 12,
-    lineHeight: 18,
+    fontFamily: theme.font.code,
+    fontSize: 13,
+    lineHeight: 20,
     padding: theme.space.md,
     backgroundColor: theme.color.surface,
   },

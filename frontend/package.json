@@ -1,16 +1,20 @@
 {
   "name": "forge-ai",
   "main": "expo-router/entry",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
+    "@expo-google-fonts/red-hat-display": "0.4.1",
+    "@expo-google-fonts/red-hat-mono": "0.4.1",
+    "@expo-google-fonts/red-hat-text": "0.4.1",
     "@expo/metro-runtime": "6.1.2",
     "@expo/vector-icons": "15.1.1",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -19,6 +23,7 @@
     "expo-clipboard": "8.0.8",
     "expo-constants": "18.0.14",
     "expo-document-picker": "~14.0.8",
+    "expo-file-system": "~19.0.24",
     "expo-font": "14.0.12",
     "expo-haptics": "15.0.8",
     "expo-image": "3.0.11",
@@ -28,6 +33,7 @@
     "expo-navigation-bar": "~5.0.10",
     "expo-router": "6.0.24",
     "expo-secure-store": "15.0.8",
+    "expo-sharing": "~14.0.8",
     "expo-splash-screen": "31.0.13",
     "expo-status-bar": "3.0.9",
     "expo-symbols": "1.0.8",

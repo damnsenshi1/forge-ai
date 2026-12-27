@@ -1,64 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  TextInput,
-  ActivityIndicator,
-  Keyboard,
-  KeyboardAvoidingView,
-  Platform,
-  Image,
-  Modal,
-  FlatList,
+  ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, type TextInput,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
-import * as ImagePicker from "expo-image-picker";
-import * as DocumentPicker from "expo-document-picker";
 
-import { theme } from "@/src/theme";
-import {
-  api,
-  type Message,
-  type FileEntry,
-  type Project,
-  type ModelInfo,
-  type TextAttachment,
-  type JobStatus,
-  ApiError,
-} from "@/src/api";
+import { api, ApiError, type FileEntry, type JobStatus, type Message, type ModelInfo, type Project } from "@/src/api";
+import { Composer, emptyDraft, hasContent, type Draft } from "@/src/Composer";
+import { handoff } from "@/src/handoff";
 import { t, useLocale } from "@/src/i18n";
+import { Mark } from "@/src/Mark";
+import { Markdown } from "@/src/Markdown";
+import { canPreview, SiteThumb } from "@/src/SiteThumb";
+import { theme } from "@/src/theme";
+import { ConfirmSheet, ErrorBox, IconButton, Sheet, SheetRow } from "@/src/ui";
+import { downloadZip, shareZip } from "@/src/zip";
 
-const LANG_TINT: Record<string, string> = {
-  python: "#4EAAE0",
-  javascript: "#F0DB4F",
-  typescript: "#3178C6",
-  tsx: "#3178C6",
-  jsx: "#61DAFB",
-  html: "#E44D26",
-  css: "#264DE4",
-  json: "#8E8E93",
-  yaml: "#8E8E93",
-  sql: "#00758F",
-  dockerfile: "#0DB7ED",
-  bash: "#3E474A",
-  markdown: "#8E8E93",
-  go: "#00ADD8",
-  rust: "#DEA584",
-  swift: "#F05138",
-  kotlin: "#7F52FF",
-  dart: "#00B4AB",
-};
-
-const tint = (lang: string) => LANG_TINT[lang] ?? theme.color.brand;
+const lineCount = (s: string) => s.split(/\r?\n/).length;
 
 export default function ChatScreen() {
-  const { id, seed } = useLocalSearchParams<{ id: string; seed?: string }>();
+  const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   // Klavye kapanınca altta boşluk kalmasın: kaydırma yalnız klavye açıkken etkin.
   const [keyboard, setKeyboard] = useState(false);
@@ -75,21 +39,17 @@ export default function ChatScreen() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<Record<string, FileEntry>>({});
-  const [input, setInput] = useState("");
-  const [pendingImage, setPendingImage] = useState<{ b64: string; mime: string } | null>(null);
-  const [pendingFiles, setPendingFiles] = useState<TextAttachment[]>([]);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [filesOpen, setFilesOpen] = useState(false);
+  const [sheet, setSheet] = useState<"model" | "files" | "menu" | "delete" | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [job, setJob] = useState<JobStatus | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const alive = useRef(true);
   const following = useRef(false);
   const [err, setErr] = useState<string | null>(null);
-  const seedFiredRef = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -108,7 +68,6 @@ export default function ChatScreen() {
       setErr(e?.message ?? t("errors.loadFailed"));
     } finally {
       setLoading(false);
-      setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 100);
     }
   }, [id]);
 
@@ -169,746 +128,298 @@ export default function ChatScreen() {
 
   const setModel = async (key: string) => {
     if (!id) return;
-    setModelPickerOpen(false);
+    setSheet(null);
     try {
       setProject(await api.updateProject(id, { model: key }));
       Haptics.selectionAsync().catch(() => {});
-    } catch (e) {
-      console.warn(e);
+    } catch (e: any) {
+      setErr(e?.message ?? t("errors.generic"));
     }
   };
 
-  // Fire seed message once on first render if provided from the chats list.
-  useEffect(() => {
-    if (seedFiredRef.current) return;
-    if (!id || !seed || loading) return;
-    if (messages.length > 0) {
-      seedFiredRef.current = true;
-      return;
-    }
-    seedFiredRef.current = true;
-    void send(seed as string);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, seed, loading, messages.length]);
-
-  const send = async (raw?: string) => {
-    if (!id) return;
-    const content = (raw ?? input).trim();
-    if ((!content && !pendingImage && pendingFiles.length === 0) || sending) return;
+  const send = async (d: Draft) => {
+    if (!id || sending || !hasContent(d)) return;
     setSending(true);
     setErr(null);
-    setInput("");
-    const attached = pendingImage;
-    const attachedFiles = pendingFiles;
-    setPendingImage(null);
-    setPendingFiles([]);
+    setDraft(emptyDraft);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
-    // Optimistic user bubble
-    const optimistic: Message = {
+    // Mesaj sunucuyu beklemeden ekranda görünür.
+    const shown: Message = {
       id: `local-${Date.now()}`,
       project_id: id,
       role: "user",
-      content: content || t(attached ? "chat.attachedImage" : "chat.attachedFile"),
+      content: d.text.trim() || t(d.image ? "chat.attachedImage" : "chat.attachedFile"),
       file_ids: [],
-      image_base64: attached ? `data:${attached.mime};base64,${attached.b64}` : null,
+      image_base64: d.image ? `data:${d.image.mime};base64,${d.image.b64}` : null,
       created_at: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimistic]);
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+    setMessages((prev) => [...prev, shown]);
 
     try {
-      const { job_id, user_message } = await api.sendMessage(
-        id,
-        optimistic.content,
-        optimistic.image_base64,
-        attachedFiles,
-      );
-      setMessages((prev) => [...prev.filter((m) => m.id !== optimistic.id), user_message]);
+      const { job_id, user_message } = await api.sendMessage(id, shown.content, shown.image_base64, d.files);
+      setMessages((prev) => [...prev.filter((m) => m.id !== shown.id), user_message]);
       await follow(job_id);
     } catch (e: any) {
       // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur.
       setErr(e?.message ?? t("errors.sendFailed"));
-      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-      setInput(content);
-      setPendingImage(attached);
-      setPendingFiles(attachedFiles);
+      setMessages((prev) => prev.filter((m) => m.id !== shown.id));
+      setDraft(d);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } finally {
       setSending(false);
     }
   };
 
-  const pickImage = async () => {
+  // Ana sayfadan ya da önizlemeden gelen istek.
+  useFocusEffect(useCallback(() => {
+    if (loading || !id) return;
+    const h = handoff.take(id);
+    if (!h) return;
+    if (h.send) void send(h.draft);
+    else {
+      setDraft(h.draft);
+      setTimeout(() => inputRef.current?.focus(), 300);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, loading]));
+
+  const attempt = async (work: () => Promise<unknown>) => {
+    setSheet(null);
+    setErr(null);
     try {
-      const perm = await ImagePicker.getMediaLibraryPermissionsAsync();
-      let granted = perm.granted;
-      if (!granted && perm.canAskAgain) {
-        const req = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        granted = req.granted;
-      }
-      if (!granted) {
-        setErr(t("chat.permissionDenied"));
-        return;
-      }
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images"],
-        base64: true,
-        quality: 0.5,
-        allowsEditing: false,
-      });
-      if (result.canceled) return;
-      const asset = result.assets[0];
-      if (!asset?.base64) return;
-      const mime = asset.mimeType || "image/jpeg";
-      setPendingImage({ b64: asset.base64, mime });
-      Haptics.selectionAsync().catch(() => {});
+      await work();
     } catch (e: any) {
       setErr(e?.message ?? t("errors.generic"));
     }
   };
 
-
-  const pickDocument = async () => {
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ["text/*", "application/json", "application/javascript", "application/xml"],
-        copyToCacheDirectory: true,
-        multiple: false,
-      });
-      if (result.canceled) return;
-      const asset = result.assets[0];
-      if (!asset?.uri) return;
-      const res = await fetch(asset.uri);
-      const text = await res.text();
-      setPendingFiles((prev) => [
-        ...prev,
-        { name: asset.name ?? "file.txt", content: text.slice(0, 60000) },
-      ]);
-      Haptics.selectionAsync().catch(() => {});
-    } catch (e: any) {
-      setErr(e?.message ?? t("errors.generic"));
-    }
-  };
-
-  const deleteProject = async () => {
-    if (!id) return;
-    setConfirmDelete(false);
-    try {
-      await api.deleteProject(id);
-      router.back();
-    } catch (e: any) {
-      setErr(e?.message ?? t("errors.generic"));
-    }
-  };
+  const all = useMemo(() => Object.values(files).sort((a, b) => a.path.localeCompare(b.path)), [files]);
+  const site = useMemo(() => canPreview(all), [all]);
+  // Canlı pencere yalnız dosya yazan son cevapta durur.
+  const lastWithFiles = messages.findLast((m) => m.role === "assistant" && m.file_ids?.some((f) => files[f]))?.id;
+  const openPreview = () => router.push(`/preview/${id}`);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          hitSlop={16}
-          testID="chat-back"
-        >
-          <Ionicons name="chevron-back" size={26} color={theme.color.text} />
+    <View style={[s.root, { paddingTop: insets.top }]}>
+      <View style={s.header}>
+        <IconButton icon="arrow-back" color={theme.color.text} label={t("common.back")} testID="chat-back" onPress={() => (router.canGoBack() ? router.back() : router.replace("/(tabs)"))} />
+        <Pressable testID="chat-model" accessibilityRole="button" onPress={() => setSheet("model")} style={s.heading}>
+          <Text style={s.title} numberOfLines={1} testID="chat-title">{project?.title ?? ""}</Text>
+          <View style={s.model}>
+            <Text style={s.modelText} numberOfLines={1}>{models.find((m) => m.key === project?.model)?.label ?? t("chat.model")}</Text>
+            <Ionicons name="chevron-down" size={13} color={theme.color.textDim} />
+          </View>
         </Pressable>
-        <View style={{ flex: 1, marginHorizontal: theme.space.md }}>
-          <Text style={styles.eyebrow}>{t("brand.eyebrow")}</Text>
-          <Text style={styles.title} numberOfLines={1} testID="chat-title">
-            {project?.title ?? messages[0]?.content?.slice(0, 40) ?? t("chats.new")}
-          </Text>
-        </View>
-        <Pressable
-          testID="chat-model"
-          onPress={() => setModelPickerOpen(true)}
-          hitSlop={8}
-          style={styles.modelChip}
-        >
-          <Ionicons name="hardware-chip-outline" size={13} color={theme.color.brandGlow} />
-          <Text style={styles.modelChipText} numberOfLines={1}>
-            {models.find((m) => m.key === project?.model)?.label ?? t("chat.model")}
-          </Text>
-        </Pressable>
-        <Pressable
-          testID="chat-files"
-          onPress={() => setFilesOpen(true)}
-          hitSlop={12}
-          style={{ marginRight: theme.space.md }}
-        >
-          <Ionicons name="folder-open-outline" size={20} color={theme.color.textDim} />
-        </Pressable>
-        <Pressable onPress={() => setConfirmDelete(true)} hitSlop={16} testID="chat-delete">
-          <Ionicons name="trash-outline" size={20} color={theme.color.textFaint} />
-        </Pressable>
+        {site && (
+          <Pressable testID="chat-preview" accessibilityRole="button" onPress={openPreview} hitSlop={4} style={({ pressed }) => [s.preview, pressed && { backgroundColor: theme.color.brandSoft }]}>
+            <Ionicons name="play" size={13} color={theme.color.brand} />
+            <Text style={s.previewText}>{t("preview.open")}</Text>
+          </Pressable>
+        )}
+        <IconButton icon="ellipsis-vertical" label={t("chats.options")} testID="chat-menu" onPress={() => setSheet("menu")} />
       </View>
 
-      <Modal visible={confirmDelete} transparent animationType="fade" onRequestClose={() => setConfirmDelete(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setConfirmDelete(false)}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalLabelText}>{t("common.confirmDelete")}</Text>
-            <View style={{ flexDirection: "row", gap: 8, justifyContent: "flex-end", marginTop: 8 }}>
-              <Pressable testID="delete-cancel" style={styles.modalBtn} onPress={() => setConfirmDelete(false)}>
-                <Text style={styles.modelLabel}>{t("common.cancel")}</Text>
-              </Pressable>
-              <Pressable testID="delete-confirm" style={[styles.modalBtn, { backgroundColor: theme.color.error }]} onPress={deleteProject}>
-                <Text style={[styles.modelLabel, { color: "#fff" }]}>{t("common.delete")}</Text>
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      </Modal>
+      <Sheet open={sheet === "menu"} onClose={() => setSheet(null)} title={project?.title}>
+        <SheetRow testID="chat-files" icon="folder-open-outline" label={t("chat.filesTitle")} note={all.length ? undefined : t("chat.noFiles")} disabled={!all.length} onPress={() => setSheet("files")} />
+        <SheetRow testID="zip-download" icon="download-outline" label={t("zip.download")} disabled={!all.length} onPress={() => attempt(() => downloadZip(id))} />
+        <SheetRow testID="zip-share" icon="share-social-outline" label={t("zip.share")} disabled={!all.length} onPress={() => attempt(() => shareZip(id))} />
+        <SheetRow testID="chat-delete" icon="trash-outline" label={t("common.delete")} danger onPress={() => setSheet("delete")} />
+      </Sheet>
+      <Sheet open={sheet === "model"} onClose={() => setSheet(null)} title={t("chat.modelTitle")}>
+        {models.map((m) => (
+          <SheetRow key={m.key} testID={`model-${m.key}`} label={m.label} note={m.provider} selected={project?.model === m.key} onPress={() => setModel(m.key)} />
+        ))}
+      </Sheet>
+      <Sheet open={sheet === "files"} onClose={() => setSheet(null)} title={t("chat.filesTitle")}>
+        {all.map((f) => (
+          <SheetRow
+            key={f.id} testID={`drawer-file-${f.id}`} icon="document-text-outline" label={f.path} note={t("file.lines", { n: lineCount(f.content) })}
+            onPress={() => { setSheet(null); router.push(`/file/${f.id}`); }}
+          />
+        ))}
+      </Sheet>
+      <ConfirmSheet
+        open={sheet === "delete"} onClose={() => setSheet(null)} text={t("chats.deleteConfirm", { title: project?.title ?? "" })}
+        onConfirm={() => attempt(async () => { await api.deleteProject(id); router.back(); })}
+      />
 
-      <Modal
-        visible={modelPickerOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setModelPickerOpen(false)}
-      >
-        <Pressable style={styles.modalBackdrop} onPress={() => setModelPickerOpen(false)}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>{t("chat.modelTitle")}</Text>
-            {models.map((m) => {
-              const active = project?.model === m.key;
-              return (
-                <Pressable
-                  key={m.key}
-                  testID={`model-${m.key}`}
-                  onPress={() => setModel(m.key)}
-                  style={[styles.modelRow, active && styles.modelRowActive]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.modelLabel}>{m.label}</Text>
-                    <Text style={styles.modelProvider}>{m.provider}</Text>
-                  </View>
-                  {active && (
-                    <Ionicons name="checkmark-circle" size={20} color={theme.color.brand} />
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
-        </Pressable>
-      </Modal>
-
-      <Modal
-        visible={filesOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setFilesOpen(false)}
-      >
-        <View style={styles.filesSheetWrap}>
-          <Pressable style={{ flex: 1 }} onPress={() => setFilesOpen(false)} />
-          <View style={[styles.filesSheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-            <View style={styles.filesSheetHeader}>
-              <Text style={styles.modalTitle}>{t("chat.filesTitle")}</Text>
-              <Pressable onPress={() => setFilesOpen(false)} hitSlop={12}>
-                <Ionicons name="close" size={22} color={theme.color.textDim} />
-              </Pressable>
-            </View>
-            {Object.keys(files).length === 0 ? (
-              <Text style={styles.filesEmpty}>{t("chat.noFiles")}</Text>
-            ) : (
-              <FlatList
-                data={Object.values(files).sort((a, b) => a.path.localeCompare(b.path))}
-                keyExtractor={(f) => f.id}
-                style={{ maxHeight: 420 }}
-                renderItem={({ item: f }) => (
-                  <Pressable
-                    testID={`drawer-file-${f.id}`}
-                    onPress={() => {
-                      setFilesOpen(false);
-                      router.push(`/file/${f.id}`);
-                    }}
-                    style={({ pressed }) => [styles.fileChip, { marginBottom: 6 }, pressed && { opacity: 0.85 }]}
-                  >
-                    <View style={[styles.langDot, { backgroundColor: tint(f.language) }]} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.filePath} numberOfLines={1}>{f.path}</Text>
-                      <Text style={styles.fileMeta}>
-                        {f.language.toUpperCase()} · {t("file.lines", { n: lineCount(f.content) })}
-                      </Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
-                  </Pressable>
-                )}
-              />
-            )}
-          </View>
-        </View>
-      </Modal>
-
-      <KeyboardAvoidingView
-        enabled={keyboard}
-        behavior={Platform.OS === "web" ? undefined : "padding"}
-        style={{ flex: 1 }}
-        keyboardVerticalOffset={0}
-      >
+      <KeyboardAvoidingView enabled={keyboard} behavior={Platform.OS === "web" ? undefined : "padding"} style={{ flex: 1 }}>
         {loading ? (
-          <View style={styles.centered}>
-            <ActivityIndicator color={theme.color.brand} />
-          </View>
+          <View style={s.center}><ActivityIndicator color={theme.color.brand} /></View>
         ) : (
           <ScrollView
-            ref={scrollRef}
-            contentContainerStyle={{
-              padding: theme.space.lg,
-              paddingBottom: theme.space.lg,
-              gap: theme.space.md,
-            }}
-            onContentSizeChange={() =>
-              scrollRef.current?.scrollToEnd({ animated: false })
-            }
-            keyboardShouldPersistTaps="handled"
+            ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={s.list}
+            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
           >
             {messages.length === 0 && !sending && (
-              <View style={styles.introBox}>
-                <Ionicons name="sparkles" size={22} color={theme.color.brand} />
-                <Text style={styles.introText}>{t("chat.startPrompt")}</Text>
+              <View style={s.intro}>
+                <Mark size={34} />
+                <Text style={s.introTitle}>{t("chat.startTitle")}</Text>
+                <Text style={s.introText}>{t("chat.startPrompt")}</Text>
               </View>
             )}
 
-            {messages.map((m) => (
-              <Bubble
-                key={m.id}
-                message={m}
-                files={(m.file_ids ?? [])
-                  .map((fid) => files[fid])
-                  .filter(Boolean) as FileEntry[]}
-                onOpenFile={(fid) => router.push(`/file/${fid}`)}
-              />
+            {messages.map((m) => m.role === "user" ? (
+              <UserBubble key={m.id} message={m} />
+            ) : (
+              <Reply key={m.id} text={m.content}>
+                <FileCard
+                  files={(m.file_ids ?? []).map((f) => files[f]).filter(Boolean)}
+                  site={site && m.id === lastWithFiles ? all : null}
+                  last={m.id === lastWithFiles}
+                  onOpen={(f) => router.push(`/file/${f}`)} onAll={() => setSheet("files")} onPreview={openPreview} onZip={() => attempt(() => downloadZip(id))}
+                />
+              </Reply>
             ))}
 
-            {sending && !!job?.partial && (
-              <View style={{ alignItems: "flex-start" }} testID="partial-reply">
-                <View style={[styles.bubble, styles.bubbleAssistant]}>
-                  <Text style={styles.bubbleTextAssistant}>{job.partial}</Text>
-                </View>
-              </View>
-            )}
-
-            {sending && (
-              <View style={styles.thinking} testID="thinking-indicator">
-                <ActivityIndicator size="small" color={theme.color.brand} />
-                <Text style={styles.thinkingText}>
-                  {job?.phase === "validating"
-                    ? t("chat.validating")
-                    : job?.writing.length
-                      ? t("chat.writing", { file: job.writing[job.writing.length - 1] })
-                      : t("chat.more")}
-                </Text>
-              </View>
-            )}
-
-            {err && (
-              <View style={styles.errBox}>
-                <Ionicons name="warning-outline" size={16} color={theme.color.error} />
-                <Text style={styles.errText} testID="chat-error">{err}</Text>
-              </View>
-            )}
+            {sending && <Thinking job={job} />}
+            {err && <ErrorBox text={err} testID="chat-error" />}
           </ScrollView>
         )}
 
-        <View style={[styles.inputBar, { paddingBottom: keyboard ? 10 : Math.max(insets.bottom, 12) }]}>
-          {pendingImage && (
-            <View style={styles.attachedRow}>
-              <Image
-                source={{ uri: `data:${pendingImage.mime};base64,${pendingImage.b64}` }}
-                style={styles.attachedThumb}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.attachedLabel}>{t("chat.attachedImage")}</Text>
-              </View>
-              <Pressable
-                testID="chat-remove-image"
-                onPress={() => setPendingImage(null)}
-                hitSlop={12}
-              >
-                <Ionicons name="close-circle" size={22} color={theme.color.textFaint} />
-              </Pressable>
-            </View>
-          )}
-          {pendingFiles.map((f, i) => (
-            <View key={`${f.name}-${i}`} style={styles.attachedRow}>
-              <Ionicons name="document-text-outline" size={20} color={theme.color.brand} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.attachedLabel} numberOfLines={1}>{f.name}</Text>
-              </View>
-              <Pressable
-                testID={`chat-remove-file-${i}`}
-                onPress={() => setPendingFiles((prev) => prev.filter((_, j) => j !== i))}
-                hitSlop={12}
-              >
-                <Ionicons name="close-circle" size={22} color={theme.color.textFaint} />
-              </Pressable>
-            </View>
-          ))}
-          <View style={styles.inputRow}>
-            <Pressable
-              testID="chat-attach"
-              onPress={pickImage}
-              disabled={sending}
-              style={({ pressed }) => [
-                styles.attachBtn,
-                sending && { opacity: 0.4 },
-                pressed && { transform: [{ scale: 0.94 }] },
-              ]}
-            >
-              <Ionicons name="image-outline" size={22} color={theme.color.textDim} />
-            </Pressable>
-            <Pressable
-              testID="chat-attach-file"
-              onPress={pickDocument}
-              disabled={sending}
-              style={({ pressed }) => [
-                styles.attachBtn,
-                sending && { opacity: 0.4 },
-                pressed && { transform: [{ scale: 0.94 }] },
-              ]}
-            >
-              <Ionicons name="document-attach-outline" size={22} color={theme.color.textDim} />
-            </Pressable>
-            <TextInput
-              testID="chat-input"
-              value={input}
-              onChangeText={setInput}
-              placeholder={t("chat.placeholder")}
-              placeholderTextColor={theme.color.textFaint}
-              style={styles.input}
-              multiline
-              maxLength={20000}
-              editable={!sending}
-            />
-            <Pressable
-              testID="chat-send"
-              onPress={() => send()}
-              disabled={sending || (!input.trim() && !pendingImage && pendingFiles.length === 0)}
-              style={({ pressed }) => [
-                styles.sendBtn,
-                (sending || (!input.trim() && !pendingImage && pendingFiles.length === 0)) && { opacity: 0.4 },
-                pressed && { transform: [{ scale: 0.94 }] },
-              ]}
-            >
-              <Ionicons name="arrow-up" size={20} color="#fff" />
-            </Pressable>
-          </View>
+        <View style={{ paddingHorizontal: 12, paddingTop: 6, paddingBottom: keyboard ? 10 : Math.max(insets.bottom, 8) + 4 }}>
+          <Composer
+            value={draft} onChange={setDraft} onSubmit={() => send(draft)} onError={setErr} locked={sending || loading}
+            placeholder={t("chat.placeholder")} inputRef={inputRef}
+          />
         </View>
       </KeyboardAvoidingView>
     </View>
   );
 }
 
-function Bubble({
-  message, files, onOpenFile,
-}: { message: Message; files: FileEntry[]; onOpenFile: (id: string) => void }) {
-  const isUser = message.role === "user";
+function UserBubble({ message: m }: { message: Message }) {
+  const image = m.image_base64;
   return (
-    <View style={{ alignItems: isUser ? "flex-end" : "flex-start" }}>
-      <View
-        style={[
-          styles.bubble,
-          isUser ? styles.bubbleUser : styles.bubbleAssistant,
-        ]}
-      >
-        {!!message.image_base64 && (
-          <Image
-            testID="bubble-image"
-            source={{ uri: message.image_base64.startsWith("data:") ? message.image_base64 : `data:image/jpeg;base64,${message.image_base64}` }}
-            style={styles.bubbleImage}
-            resizeMode="cover"
-          />
-        )}
-        <Text selectable style={isUser ? styles.bubbleTextUser : styles.bubbleTextAssistant}>
-          {message.content}
-        </Text>
+    <View style={s.user}>
+      {!!image && (
+        <Image testID="bubble-image" source={{ uri: image.startsWith("data:") ? image : `data:image/jpeg;base64,${image}` }} style={s.userImage} resizeMode="cover" />
+      )}
+      <Text selectable style={s.userText}>{m.content}</Text>
+    </View>
+  );
+}
+
+function Reply({ text, children }: { text: string; children?: React.ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await Clipboard.setStringAsync(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={s.author}>
+        <Mark size={20} />
+        <Text style={s.authorText}>Forge</Text>
+        <IconButton icon={copied ? "checkmark" : "copy-outline"} color={copied ? theme.color.success : theme.color.textFaint} label={t("file.copy")} onPress={copy} />
       </View>
-      {!isUser && Array.isArray(files) && files.length > 0 && (
-        <View style={styles.filesWrap}>
-          <Text style={styles.filesLabel}>
-            {t("chat.filesCount", { count: files.length })}
-          </Text>
-          <View style={{ gap: 6 }}>
-            {files.map((f) => (
-              <Pressable
-                key={f.id}
-                testID={`file-chip-${f.id}`}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  onOpenFile(f.id);
-                }}
-                style={({ pressed }) => [
-                  styles.fileChip,
-                  pressed && { opacity: 0.85 },
-                ]}
-              >
-                <View style={[styles.langDot, { backgroundColor: tint(f.language) }]} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.filePath} numberOfLines={1}>{f.path}</Text>
-                  <Text style={styles.fileMeta}>
-                    {f.language.toUpperCase()} · {t("file.lines", { n: lineCount(f.content) })}
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={theme.color.textFaint} />
-              </Pressable>
-            ))}
-          </View>
+      <Markdown text={text} />
+      {children}
+    </View>
+  );
+}
+
+/** Cevap yazılırken: gelen yazı ve ne yapıldığı. */
+function Thinking({ job }: { job: JobStatus | null }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((n) => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const doing = job?.phase === "validating" ? t("chat.validating")
+    : job?.writing.length ? t("chat.writing", { file: job.writing[job.writing.length - 1] })
+      : t("chat.thinking");
+  return (
+    <View style={{ gap: 12 }}>
+      {!!job?.partial && <View testID="partial-reply"><Markdown text={job.partial} /></View>}
+      <View style={s.author} testID="thinking-indicator" accessibilityLiveRegion="polite">
+        <Mark size={20} busy />
+        <Text style={s.thinking} numberOfLines={1}>{doing}</Text>
+        {seconds > 4 && <Text style={s.seconds}>{t("chat.seconds", { n: seconds })}</Text>}
+      </View>
+    </View>
+  );
+}
+
+function FileCard({
+  files, site, last, onOpen, onAll, onPreview, onZip,
+}: {
+  files: FileEntry[]; site: FileEntry[] | null; last: boolean;
+  onOpen: (id: string) => void; onAll: () => void; onPreview: () => void; onZip: () => void;
+}) {
+  if (!files.length) return null;
+  const shown = files.slice(0, files.length > 5 ? 4 : 5);
+  return (
+    <View style={s.card}>
+      {site && (
+        <Pressable onPress={onPreview} accessibilityRole="button" accessibilityLabel={t("preview.open")} testID="card-thumb">
+          <SiteThumb files={site} height={170} />
+        </Pressable>
+      )}
+      {shown.map((f, i) => (
+        <Pressable
+          key={f.id} testID={`file-chip-${f.id}`} accessibilityRole="button" onPress={() => onOpen(f.id)}
+          style={({ pressed }) => [s.file, i > 0 && s.line, pressed && { backgroundColor: theme.color.surface3 }]}
+        >
+          <Ionicons name="document-text-outline" size={21} color={theme.color.textDim} />
+          <Text style={s.filePath} numberOfLines={1}>{f.path}</Text>
+          <Text style={s.fileNote}>{t("file.lines", { n: lineCount(f.content) })}</Text>
+          <Ionicons name="chevron-forward" size={17} color={theme.color.textFaint} />
+        </Pressable>
+      ))}
+      {files.length > shown.length && (
+        <Pressable onPress={onAll} accessibilityRole="button" style={[s.file, s.line]}>
+          <Text style={[s.filePath, { color: theme.color.textDim }]}>{t("chat.moreFiles", { n: files.length - shown.length })}</Text>
+        </Pressable>
+      )}
+      {last && (
+        <View style={[s.actions, s.line]}>
+          {site && (
+            <Pressable testID="card-preview" accessibilityRole="button" onPress={onPreview} style={({ pressed }) => [s.actionBtn, s.split, pressed && { backgroundColor: theme.color.surface3 }]}>
+              <Ionicons name="play" size={16} color={theme.color.brand} />
+              <Text style={s.actionText}>{t("preview.open")}</Text>
+            </Pressable>
+          )}
+          <Pressable testID="card-zip" accessibilityRole="button" onPress={onZip} style={({ pressed }) => [s.actionBtn, pressed && { backgroundColor: theme.color.surface3 }]}>
+            <Ionicons name="download-outline" size={19} color={theme.color.textDim} />
+            <Text style={s.actionText}>{t("zip.download")}</Text>
+          </Pressable>
         </View>
       )}
     </View>
   );
 }
 
-function lineCount(s: string): number {
-  return s.split(/\r?\n/).length;
-}
-
-const styles = StyleSheet.create({
+const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: theme.color.surface },
-  centered: { flex: 1, alignItems: "center", justifyContent: "center" },
-  header: {
-    paddingHorizontal: theme.space.lg,
-    paddingTop: theme.space.md,
-    paddingBottom: theme.space.md,
-    flexDirection: "row",
-    alignItems: "center",
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: theme.color.divider,
-  },
-  eyebrow: {
-    color: theme.color.brand, letterSpacing: 2, fontSize: 10, fontWeight: "700",
-  },
-  title: {
-    color: theme.color.text, fontSize: theme.type.lg, fontWeight: "700",
-    letterSpacing: -0.2, marginTop: 2,
-  },
-
-  introBox: {
-    flexDirection: "row",
-    gap: 10,
-    alignItems: "center",
-    padding: theme.space.md,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  introText: {
-    color: theme.color.textDim,
-    fontSize: theme.type.sm,
-    lineHeight: 20,
-    flex: 1,
-  },
-
-  bubble: {
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: theme.radius.lg,
-    maxWidth: "88%",
-  },
-  bubbleImage: { width: 220, height: 220, borderRadius: 12, marginBottom: 8 },
-  modalLabelText: { color: theme.color.text, fontSize: theme.type.lg, lineHeight: 24 },
-  modalBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: theme.radius.md, backgroundColor: theme.color.surface4 },
-  bubbleUser: {
-    backgroundColor: theme.color.brand,
-    borderBottomRightRadius: 4,
-  },
-  bubbleAssistant: {
-    backgroundColor: theme.color.surface2,
-    borderBottomLeftRadius: 4,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  bubbleTextUser: {
-    color: "#fff", fontSize: theme.type.base, lineHeight: 22,
-  },
-  bubbleTextAssistant: {
-    color: theme.color.text, fontSize: theme.type.base, lineHeight: 22,
-  },
-
-  filesWrap: {
-    marginTop: 8,
-    width: "88%",
-    gap: 6,
-  },
-  filesLabel: {
-    color: theme.color.brand,
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 1.5,
-    marginBottom: 2,
-  },
-  fileChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 10,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  langDot: { width: 8, height: 8, borderRadius: 4 },
-  filePath: {
-    color: theme.color.text, fontSize: 13, fontWeight: "600",
-  },
-  fileMeta: {
-    color: theme.color.textFaint, fontSize: 10, marginTop: 2, letterSpacing: 0.5,
-  },
-
-  thinking: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: theme.radius.lg,
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  thinkingText: { color: theme.color.textDim, fontSize: theme.type.base },
-
-  errBox: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: theme.space.md,
-    borderRadius: theme.radius.md,
-    backgroundColor: "#25100F",
-  },
-  errText: { color: theme.color.error, fontSize: theme.type.sm, flex: 1 },
-
-  inputBar: {
-    paddingHorizontal: theme.space.md,
-    paddingTop: theme.space.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.color.divider,
-    backgroundColor: theme.color.surface,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: theme.color.surface2,
-    borderRadius: theme.radius.lg,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 10,
-    color: theme.color.text,
-    fontSize: theme.type.base,
-    maxHeight: 140,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  sendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: theme.color.brand,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  inputRow: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 8,
-  },
-  attachBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  attachedRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: theme.space.sm,
-    paddingVertical: 6,
-    marginBottom: 6,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  attachedThumb: { width: 36, height: 36, borderRadius: 6 },
-  attachedLabel: { color: theme.color.textDim, fontSize: theme.type.sm },
-
-  modelChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: theme.radius.pill,
-    backgroundColor: theme.color.brandSoft,
-    marginRight: theme.space.md,
-    maxWidth: 130,
-  },
-  modelChipText: {
-    color: theme.color.brandGlow,
-    fontSize: 10,
-    fontWeight: "700",
-    flexShrink: 1,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.6)",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: theme.space.xl,
-  },
-  modalCard: {
-    width: "100%",
-    maxWidth: 360,
-    borderRadius: theme.radius.lg,
-    backgroundColor: theme.color.surface2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.borderStrong,
-    padding: theme.space.md,
-    gap: 6,
-  },
-  modalTitle: {
-    color: theme.color.text,
-    fontSize: theme.type.lg,
-    fontWeight: "700",
-    marginBottom: theme.space.sm,
-  },
-  modelRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: theme.space.md,
-    paddingVertical: 12,
-    borderRadius: theme.radius.md,
-    backgroundColor: theme.color.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.color.border,
-  },
-  modelRowActive: {
-    borderColor: theme.color.brand,
-    backgroundColor: theme.color.brandSoft,
-  },
-  modelLabel: { color: theme.color.text, fontSize: theme.type.base, fontWeight: "600" },
-  modelProvider: { color: theme.color.textFaint, fontSize: 11, marginTop: 2 },
-
-  filesSheetWrap: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)" },
-  filesSheet: {
-    backgroundColor: theme.color.surface2,
-    borderTopLeftRadius: theme.radius.lg,
-    borderTopRightRadius: theme.radius.lg,
-    padding: theme.space.lg,
-  },
-  filesSheetHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  filesEmpty: {
-    color: theme.color.textDim,
-    fontSize: theme.type.base,
-    paddingVertical: theme.space.lg,
-  },
+  center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  header: { flexDirection: "row", alignItems: "center", height: 62, paddingHorizontal: 6, gap: 2, borderBottomWidth: 1, borderBottomColor: theme.color.divider },
+  heading: { flex: 1, minHeight: 48, justifyContent: "center", paddingRight: 8 },
+  title: { color: theme.color.text, fontFamily: theme.font.title, fontSize: 17 },
+  model: { flexDirection: "row", alignItems: "center", gap: 4 },
+  modelText: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 13.5 },
+  preview: { flexDirection: "row", alignItems: "center", gap: 6, height: 38, paddingHorizontal: 14, borderRadius: theme.radius.pill, borderWidth: 1.5, borderColor: theme.color.brand },
+  previewText: { color: theme.color.text, fontFamily: theme.font.strong, fontSize: 14 },
+  list: { padding: theme.space.page, paddingTop: 18, gap: 22, flexGrow: 1 },
+  intro: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10, paddingHorizontal: 20 },
+  introTitle: { color: theme.color.text, fontFamily: theme.font.title, fontSize: 21, marginTop: 8 },
+  introText: { color: theme.color.textDim, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24, textAlign: "center", maxWidth: 310 },
+  user: { alignSelf: "flex-end", maxWidth: "86%", backgroundColor: theme.color.surface3, borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
+  userImage: { width: 220, height: 160, borderRadius: theme.radius.md, maxWidth: "100%" },
+  userText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24 },
+  author: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 28 },
+  authorText: { flex: 1, color: theme.color.text, fontFamily: theme.font.strong, fontSize: 15 },
+  thinking: { color: theme.color.textDim, fontFamily: theme.font.medium, fontSize: 15, flexShrink: 1 },
+  seconds: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 14 },
+  card: { backgroundColor: theme.color.surface2, borderRadius: theme.radius.lg, overflow: "hidden", marginTop: 8 },
+  file: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 16 },
+  filePath: { flex: 1, color: theme.color.text, fontFamily: theme.font.medium, fontSize: 15 },
+  fileNote: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13.5 },
+  line: { borderTopWidth: 1, borderTopColor: theme.color.border },
+  actions: { flexDirection: "row" },
+  actionBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, height: 54 },
+  split: { borderRightWidth: 1, borderRightColor: theme.color.border },
+  actionText: { color: theme.color.text, fontFamily: theme.font.strong, fontSize: 15 },
 });

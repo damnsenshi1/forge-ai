@@ -6,18 +6,22 @@ ve giriş ister (kök durum yolu ile hesap yolları hariç).
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import re
+import secrets
 import time
+import unicodedata
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
 from starlette.middleware.cors import CORSMiddleware
@@ -29,7 +33,7 @@ from protocol import clean_path, extract_files, local_check, visible_text
 load_dotenv(Path(__file__).parent / ".env")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("forge")
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 
 client = AsyncIOMotorClient(os.environ.get("MONGO_URL", "mongodb://localhost:27017"), serverSelectionTimeoutMS=8000)
 db = client[os.environ.get("DB_NAME", "forge")]
@@ -104,6 +108,7 @@ class Project(BaseModel):
     file_count: int = 0
     archived: bool = False
     model: str = ""
+    kind: str = "chat"
 
 
 class ProjectCreate(BaseModel):
@@ -479,7 +484,22 @@ async def list_projects(q: Optional[str] = None, archived: Optional[bool] = None
         query["title"] = {"$regex": re.escape(q.strip()), "$options": "i"}
     if archived is not None:
         query["archived"] = archived
-    return await db.projects.find(query, {"_id": 0}).sort("updated_at", -1).to_list(500)
+    projects = await db.projects.find(query, {"_id": 0}).sort("updated_at", -1).to_list(500)
+    paths: dict[str, set[str]] = {}
+    ids = [p["id"] for p in projects if p.get("file_count")]
+    async for f in db.files.find({"project_id": {"$in": ids}}, {"_id": 0, "project_id": 1, "path": 1}):
+        paths.setdefault(f["project_id"], set()).add(f["path"])
+    return [{**p, "kind": project_kind(paths.get(p["id"], set()))} for p in projects]
+
+
+def project_kind(paths: set[str]) -> str:
+    """Listede gösterilecek proje türü: mobile, site, code ya da dosyasızsa chat."""
+    names = {p.rsplit("/", 1)[-1].lower() for p in paths}
+    if names & {"pubspec.yaml", "app.json", "androidmanifest.xml"} or any(p.endswith((".dart", ".swift", ".kt")) for p in names):
+        return "mobile"
+    if any(p.endswith((".html", ".htm")) for p in names):
+        return "site"
+    return "code" if names else "chat"
 
 
 @api.get("/projects/{project_id}", response_model=Project)
@@ -570,6 +590,39 @@ async def get_job(job_id: str, user: dict = User):
 async def list_project_files(project_id: str, user: dict = User):
     await own_project(project_id, user)
     return await latest_files(project_id)
+
+
+# İndirme bağlantısı tarayıcıda açılır, oturum taşımaz; bu yüzden kısa ömürlü ve tahmin edilemez.
+ZIP_LINKS: dict[str, tuple[str, str, float]] = {}
+ZIP_TTL = 600
+
+
+@api.post("/projects/{project_id}/zip")
+async def zip_link(project_id: str, user: dict = User):
+    project = await own_project(project_id, user)
+    if not await latest_files(project_id):
+        raise HTTPException(400, "Bu projede henüz dosya yok.")
+    now = time.time()
+    for k in [k for k, v in ZIP_LINKS.items() if v[2] < now]:
+        ZIP_LINKS.pop(k, None)
+    plain = unicodedata.normalize("NFKD", project["title"].replace("ı", "i")).encode("ascii", "ignore").decode()
+    name = (re.sub(r"[^A-Za-z0-9]+", "-", plain).strip("-").lower()[:40].strip("-") or "proje") + ".zip"
+    token = secrets.token_urlsafe(24)
+    ZIP_LINKS[token] = (project_id, name, now + ZIP_TTL)
+    return {"path": f"/api/zip/{token}/{name}", "name": name}
+
+
+@api.get("/zip/{token}/{name}")
+async def zip_file(token: str, name: str):
+    project_id, real, until = ZIP_LINKS.get(token, ("", "", 0.0))
+    if until < time.time() or name != real:
+        raise HTTPException(404, "Bağlantının süresi doldu. Uygulamadan yeniden indir.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in await latest_files(project_id):
+            z.writestr(f["path"], f["content"])
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{real}"', "Cache-Control": "no-store"})
 
 
 @api.get("/files/{file_id}", response_model=FileEntry)

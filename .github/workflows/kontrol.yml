@@ -22,5 +22,6 @@ jobs:
         with: { node-version: 22, cache: yarn, cache-dependency-path: frontend/yarn.lock }
       - run: yarn install --frozen-lockfile
       - run: yarn typecheck
+      - run: yarn test
       - run: yarn lint
       - run: npx expo install --check

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -9,6 +9,7 @@ import { api } from "@/src/api";
 import { t, useLocale } from "@/src/i18n";
 import { session } from "@/src/session";
 import { theme } from "@/src/theme";
+import { EmberButton } from "@/src/ui";
 
 export default function LoginScreen() {
   const insets = useSafeAreaInsets();
@@ -87,12 +88,7 @@ export default function LoginScreen() {
             </View>
           )}
 
-          <Pressable
-            testID="login-submit" onPress={submit} disabled={!ready || busy} accessibilityRole="button"
-            style={({ pressed }) => [styles.button, (!ready || busy || pressed) && { opacity: 0.55 }]}
-          >
-            {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>{t("login.submit")}</Text>}
-          </Pressable>
+          <EmberButton testID="login-submit" label={t("login.submit")} onPress={submit} disabled={!ready} busy={busy} />
           {slow && <Text style={styles.note}>{t("login.waking")}</Text>}
         </View>
       </ScrollView>
@@ -106,15 +102,13 @@ const styles = StyleSheet.create({
   form: { width: "100%", maxWidth: 400, gap: theme.space.lg },
   logo: { width: 264, height: 75, alignSelf: "center", marginBottom: 24 },
   eye: { position: "absolute", right: 0, top: 0, width: 50, height: 50, alignItems: "center", justifyContent: "center" },
-  hint: { color: theme.color.textFaint, fontSize: 13, lineHeight: 18 },
-  label: { color: theme.color.textDim, fontSize: 13, fontWeight: "600" },
+  hint: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13, lineHeight: 18 },
+  label: { color: theme.color.textDim, fontSize: 13, fontFamily: theme.font.strong },
   input: {
     backgroundColor: theme.color.surface2, borderColor: theme.color.borderStrong, borderWidth: 1, borderRadius: theme.radius.md,
-    color: theme.color.text, fontSize: 16, paddingHorizontal: 14, height: 50,
+    color: theme.color.text, fontFamily: theme.font.body, fontSize: 16, paddingHorizontal: 14, height: 50,
   },
-  button: { backgroundColor: theme.color.brand, borderRadius: theme.radius.md, height: 52, alignItems: "center", justifyContent: "center" },
-  buttonText: { color: "#fff", fontSize: 16, fontWeight: "700" },
-  err: { flexDirection: "row", gap: 8, padding: theme.space.md, borderRadius: theme.radius.md, backgroundColor: "#25100F" },
-  errText: { color: theme.color.error, fontSize: 14, flex: 1, lineHeight: 20 },
-  note: { color: theme.color.textDim, fontSize: 13, textAlign: "center" },
+  err: { flexDirection: "row", gap: 8, padding: theme.space.md, borderRadius: theme.radius.md, backgroundColor: theme.color.errorSoft },
+  errText: { fontFamily: theme.font.body, color: theme.color.error, fontSize: 14, flex: 1, lineHeight: 20 },
+  note: { fontFamily: theme.font.body, color: theme.color.textDim, fontSize: 13, textAlign: "center" },
 });
