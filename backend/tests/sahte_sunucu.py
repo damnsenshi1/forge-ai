@@ -51,7 +51,9 @@ document.getElementById("h")&&["Halı yıkama","Koltuk yıkama","Stor ve zebra p
 ```
 ===END FILE===
 
-Sonraki adımda fiyat listesi ekleyebilirim."""
+Sonraki adımda fiyat listesi ekleyebilirim.
+
+===MEMORY: Firması halı yıkama yapıyor==="""
 
 
 async def sahte(client, m, messages):

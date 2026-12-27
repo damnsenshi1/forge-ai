@@ -323,6 +323,7 @@ export default function ChatScreen() {
                   last={m.id === lastWithFiles}
                   onOpen={(f) => router.push(`/file/${f}`)} onAll={() => setSheet("files")} onPreview={openPreview} onZip={() => attempt(() => downloadZip(id))}
                 />
+                {m.memories?.map((x) => <Learned key={x.id} note={x} />)}
               </Reply>
             ))}
 
@@ -394,6 +395,31 @@ function Reply({ text, model, children }: { text: string; model?: string | null;
       </View>
       <Markdown text={text} />
       {children}
+    </View>
+  );
+}
+
+/** Forge'un kendiliğinden kaydettiği not; yanlışsa hemen geri alınır. */
+function Learned({ note }: { note: { id: string; content: string } }) {
+  const [gone, setGone] = useState(false);
+  const undo = async () => {
+    try {
+      await api.deleteMemory(note.id);
+      setGone(true);
+    } catch {}
+  };
+  return (
+    <View style={s.learned} testID="learned">
+      <Ionicons name="bookmark-outline" size={17} color={theme.color.textDim} />
+      <View style={{ flex: 1 }}>
+        <Text style={s.learnedLabel}>{t(gone ? "memory.undone" : "memory.saved")}</Text>
+        <Text style={[s.learnedText, gone && { textDecorationLine: "line-through", color: theme.color.textFaint }]}>{note.content}</Text>
+      </View>
+      {!gone && (
+        <Pressable testID="learned-undo" accessibilityRole="button" onPress={undo} hitSlop={12}>
+          <Text style={s.actionText}>{t("memory.undo")}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -498,6 +524,9 @@ const s = StyleSheet.create({
   by: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13.5 },
   thinking: { color: theme.color.textDim, fontFamily: theme.font.medium, fontSize: 15, flexShrink: 1 },
   seconds: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 14 },
+  learned: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6, paddingVertical: 10, paddingHorizontal: 14, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.color.border },
+  learnedLabel: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13 },
+  learnedText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 15, lineHeight: 21 },
   card: { backgroundColor: theme.color.surface2, borderRadius: theme.radius.lg, overflow: "hidden", marginTop: 8 },
   file: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 16 },
   filePath: { flex: 1, color: theme.color.text, fontFamily: theme.font.medium, fontSize: 15 },

@@ -176,6 +176,11 @@ const tr: Dict = {
   "update.now": "Güncelle",
   "update.loading": "İndiriliyor, %{n}",
   "update.failed": "İndirilemedi. İnternetini kontrol et.",
+  "memory.saved": "Hafızaya eklendi",
+  "memory.undo": "Geri al",
+  "memory.undone": "Hafızadan silindi",
+  "memory.auto": "Kendiliğinden hatırla",
+  "memory.autoHint": "Firman ve tercihlerin hakkında söylediklerini kendisi kaydeder. Şifre ve müşteri bilgisi kaydetmez.",
 };
 
 const en: Dict = {
@@ -336,6 +341,11 @@ const en: Dict = {
   "update.now": "Update",
   "update.loading": "Downloading, {n}%",
   "update.failed": "Download failed. Check your internet.",
+  "memory.saved": "Added to memory",
+  "memory.undo": "Undo",
+  "memory.undone": "Removed from memory",
+  "memory.auto": "Remember automatically",
+  "memory.autoHint": "Saves what you say about your business and preferences. Never passwords or customer details.",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };

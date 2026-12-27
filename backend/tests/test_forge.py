@@ -553,6 +553,56 @@ def test_push_when_answer_is_ready(forge, monkeypatch):
     assert forge.post("/api/push/test", headers=h).status_code == 502
 
 
+def test_forge_learns_about_the_user(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    forge.post("/api/memory", json={"content": "Emoji kullanma"}, headers=h)
+    forge.ai.replies = ["""Not aldım.
+
+===MEMORY: Firması Nikfer Halı Yıkama, Denizli===
+===MEMORY: Telefonu 0535 894 54 64===
+===MEMORY: Render şifresi 12345678==="""]
+    done = ask(forge, h, pid, "Firmam Nikfer, telefon 0535 894 54 64, şifrem 12345678")["result"]["assistant_message"]
+    assert done["content"] == "Not aldım." and [m["content"] for m in done["memories"]] == [
+        "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0535 894 54 64"]
+    notes = lambda: [m["content"] for m in forge.get("/api/memory", headers=h).json()]
+    assert notes() == ["Emoji kullanma", "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0535 894 54 64"]
+
+    # Aynısı yinelenmez, eskisi yenilenir; kullanıcının elle yazdığı (1) silinemez.
+    forge.ai.replies = ["Tamam.\n===FORGET: 1===\n===FORGET: 3===\n===MEMORY: Telefonu 0532 000 00 01===\n===MEMORY: firması nikfer halı yıkama denizli==="]
+    ask(forge, h, pid, "numaram değişti")
+    system = forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert "3. Telefonu 0535 894 54 64" in system and "without being asked" in system
+    assert notes() == ["Emoji kullanma", "Firması Nikfer Halı Yıkama, Denizli", "Telefonu 0532 000 00 01"]
+
+    assert forge.patch("/api/me", json={"auto_memory": False}, headers=h).status_code == 200
+    ask(forge, h, pid, "selam")
+    assert "Only when the user explicitly asks" in forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert forge.get("/api/me", headers=h).json()["auto_memory"] is False
+
+
+def test_old_requests_are_not_forgotten(forge, monkeypatch):
+    monkeypatch.setattr(server, "MAX_HISTORY", 60)
+    h = signup(forge)
+    pid = new_project(forge, h)
+    for text in ("Renkler mavi olsun", "Tül perde yazma", "a" * 80, "son istek"):
+        ask(forge, h, pid, text)
+    system = forge.ai.requests[-1][1]["messages"][0]["content"]
+    assert "- Renkler mavi olsun\n- Tül perde yazma" in system
+
+
+def test_broken_page_is_repaired(forge):
+    h = signup(forge)
+    pid = new_project(forge, h)
+    bad = "Yaptım.\n===FILE: index.html===\n```html\n<button onclick=\"ekle()\">Ekle</button><script>function sil(){</script>\n```\n===END FILE==="
+    good = "===FILE: index.html===\n```html\n<button onclick=\"ekle()\">Ekle</button><script>function ekle(){}</script>\n```\n===END FILE==="
+    forge.ai.replies = [bad, good]
+    done = ask(forge, h, pid, "defter yap")["result"]
+    ask_again = forge.ai.requests[1][1]["messages"][-1]["content"]
+    assert "ekle()" in ask_again and "does not parse" in ask_again
+    assert "function ekle(){}" in done["files"][0]["content"] and "⚠️" not in done["assistant_message"]["content"]
+
+
 # ---- ayrıştırma
 def test_paths_stay_inside_project():
     assert clean_path("/a/./b.py") == "a/b.py"
@@ -568,3 +618,18 @@ def test_missing_end_marker_and_cut_file():
 
 def test_stream_text_hides_code():
     assert visible_text("Plan\n===FILE: a.js===\n```js\nlet") == ("Plan", ["a.js"])
+
+
+def test_local_check_of_pages():
+    from protocol import local_check
+    page = lambda body, path="index.html": [{"path": path, "content": body}]
+    fine = """<link rel="stylesheet" href="stil.css"><img src="gorseller/logo.png"><a href="https://wa.me/90">W</a><a href="tel:0">T</a><a href="#ust">Ü</a>
+    <button onclick="kaydet()">K</button><button onclick="document.body.remove()">X</button><form onsubmit="return gonder(event)"></form>
+    <script type="application/ld+json">{"a":1}</script><script type="module">import x from "y"; await x</script>
+    <script>const kaydet = () => { let a = b?.c ?? 1; el.innerHTML = `<img src="${yol}"><a href="yok.html">`; }; async function gonder(e){ await 1 }</script>"""
+    assert local_check(page(fine), {"stil.css", "gorseller/logo.png"}) == []
+    assert "stil.css" in local_check(page(fine), {"gorseller/logo.png"})[0]
+    assert "hesapla" in local_check(page('<button onclick="hesapla()">'))[0]
+    assert local_check(page('<button onclick="hesapla()">'), set(), "function hesapla(){}") == []
+    assert "app.js" in local_check(page("let x = ;", "app.js"))[0]
+    assert local_check(page('import a from "b"; export default a', "app.js")) == []

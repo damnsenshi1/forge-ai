@@ -150,7 +150,7 @@ export default function SettingsScreen() {
         {pushNote && <Text style={[s.note, { padding: 12, lineHeight: 20 }]} testID="push-note">{pushNote}</Text>}
       </Sheet>
       <Sheet open={open === "memory"} onClose={() => setOpen(null)} title={t("settings.memory")}>
-        <Memory items={memory} reload={async () => setMemory(await api.listMemory())} />
+        <Memory items={memory} reload={async () => setMemory(await api.listMemory())} auto={me?.auto_memory ?? true} onAuto={(on) => setMe((m) => (m ? { ...m, auto_memory: on } : m))} />
       </Sheet>
     </View>
   );
@@ -175,7 +175,9 @@ function Row({
   );
 }
 
-function Memory({ items, reload }: { items: MemoryEntry[]; reload: () => Promise<void> }) {
+function Memory({
+  items, reload, auto, onAuto,
+}: { items: MemoryEntry[]; reload: () => Promise<void>; auto: boolean; onAuto: (on: boolean) => void }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -196,6 +198,17 @@ function Memory({ items, reload }: { items: MemoryEntry[]; reload: () => Promise
   return (
     <View style={{ paddingHorizontal: 12, gap: 12 }}>
       <Text style={[s.note, { lineHeight: 20 }]}>{t("settings.memory.hint")}</Text>
+      <View style={s.memory}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.label}>{t("memory.auto")}</Text>
+          <Text style={[s.note, { lineHeight: 19 }]}>{t("memory.autoHint")}</Text>
+        </View>
+        <Switch
+          testID="memory-auto" value={auto} accessibilityLabel={t("memory.auto")} thumbColor="#fff"
+          trackColor={{ true: theme.color.brand, false: theme.color.surface4 }}
+          onValueChange={(on) => run(async () => { await api.setAutoMemory(on); onAuto(on); })}
+        />
+      </View>
       <View style={s.memoryAdd}>
         <TextInput
           testID="memory-input" value={draft} onChangeText={setDraft} maxLength={500} placeholder={t("settings.memory.placeholder")}

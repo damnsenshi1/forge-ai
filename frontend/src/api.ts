@@ -47,6 +47,7 @@ export interface Me {
   daily_limit: number;
   version: string;
   push?: boolean;
+  auto_memory?: boolean;
 }
 
 export interface Project {
@@ -98,6 +99,7 @@ export interface Message {
   file_ids: string[];
   image_base64?: string | null;
   images?: Asset[];
+  memories?: { id: string; content: string }[];
   queued?: boolean;
   model?: string | null;
   created_at: string;
@@ -142,6 +144,7 @@ export const api = {
   logout: () => req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   me: () => req<Me>('/me'),
 
+  setAutoMemory: (on: boolean) => req<{ auto_memory: boolean }>('/me', { method: 'PATCH', body: JSON.stringify({ auto_memory: on }) }),
   addPush: (token: string) => req<{ ok: boolean }>('/push', { method: 'POST', body: JSON.stringify({ token }) }),
   removePush: (token: string) => req<{ ok: boolean }>('/push/remove', { method: 'POST', body: JSON.stringify({ token }) }),
   testPush: () => req<{ ok: boolean }>('/push/test', { method: 'POST' }),
