@@ -13,6 +13,7 @@ import { push } from "@/src/notify";
 import { getModel, saveModel } from "@/src/prefs";
 import { session } from "@/src/session";
 import { theme } from "@/src/theme";
+import { UpdateCard } from "@/src/update";
 import { EmberButton, ErrorBox, IconButton, Sheet, SheetRow, type IconName } from "@/src/ui";
 
 const LANGS: Record<Locale, string> = { tr: "Türkçe", en: "English" };
@@ -85,6 +86,8 @@ export default function SettingsScreen() {
       <ScrollView contentContainerStyle={{ paddingHorizontal: theme.space.page, paddingTop: 14, paddingBottom: 28 }}>
         <Text style={s.title}>{t("settings.title")}</Text>
         {err && <ErrorBox text={err} onRetry={load} testID="settings-error" style={{ marginBottom: 14 }} />}
+
+        <UpdateCard />
 
         <View style={[s.card, { padding: 16 }]}>
           <View style={s.who}>

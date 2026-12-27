@@ -76,3 +76,18 @@ appId: com.senshilabs.forge
 - tapOn: { id: "memory-input" }
 - inputText: "Denizli"
 - takeScreenshot: 13-hafiza
+- back
+- waitForAnimationToEnd: { timeout: 2000 }
+- back
+- tapOn: { id: "open-push" }
+- extendedWaitUntil: { visible: { id: "push-toggle" }, timeout: 10000 }
+- takeScreenshot: 14-bildirim
+- back
+- waitForAnimationToEnd: { timeout: 2000 }
+- tapOn: { id: "tab-home" }
+- extendedWaitUntil: { visible: { id: "update-now" }, timeout: 20000 }
+- takeScreenshot: 15-guncelleme
+- tapOn: { id: "update-now" }
+# Gerçek APK iner, Android kurulum ya da "bilinmeyen kaynak" ekranını açar.
+- extendedWaitUntil: { visible: "(?i).*(install|unknown|not allowed|source).*", timeout: 180000 }
+- takeScreenshot: 16-kurulum

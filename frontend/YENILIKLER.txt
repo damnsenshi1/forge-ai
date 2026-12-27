@@ -1,0 +1,3 @@
+Cevap hazır olunca bildirim gelir.
+Yeni sürümleri artık uygulamanın içinden kurabilirsin.
+Cevabı hangi modelin yazdığı görünür.

@@ -171,6 +171,11 @@ const tr: Dict = {
   "push.denied": "Telefon izin vermiyor. Telefonun ayarlarından Forge için bildirimi aç.",
   "push.failed": "Bildirim kaydı yapılamadı. İnternetini kontrol edip tekrar dene.",
   "chat.by": "{model} yazdı",
+  "update.title": "Forge {version} hazır",
+  "update.ready": "Dokun, sohbetlerin olduğu gibi kalır.",
+  "update.now": "Güncelle",
+  "update.loading": "İndiriliyor, %{n}",
+  "update.failed": "İndirilemedi. İnternetini kontrol et.",
 };
 
 const en: Dict = {
@@ -326,6 +331,11 @@ const en: Dict = {
   "push.denied": "Your phone blocks it. Allow notifications for Forge in the phone settings.",
   "push.failed": "Could not register for notifications. Check your internet and try again.",
   "chat.by": "Written by {model}",
+  "update.title": "Forge {version} is ready",
+  "update.ready": "Tap to install. Your chats stay as they are.",
+  "update.now": "Update",
+  "update.loading": "Downloading, {n}%",
+  "update.failed": "Download failed. Check your internet.",
 };
 
 const dicts: Record<Locale, Dict> = { tr, en };

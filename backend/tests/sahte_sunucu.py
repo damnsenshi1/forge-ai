@@ -79,6 +79,12 @@ async def sahte_resim(prompt, width=1024, height=1024):
 
 
 draw.draw = sahte_resim
+@server.app.get("/surum.json")
+async def sahte_surum():
+    return {"version": "9.9.9", "code": 999, "notes": "Deneme güncellemesi.",
+            "url": "https://github.com/damnsenshi1/forge-ai/releases/download/v2.3.0-deneme.8/Forge-2.3.0.apk"}
+
+
 server.db = AsyncMongoMockClient()["t"]
 llm._stream_one = sahte
 uvicorn.run(server.app, host="0.0.0.0", port=8011, log_level="info")
