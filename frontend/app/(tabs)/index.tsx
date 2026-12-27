@@ -12,6 +12,7 @@ import { getModel } from "@/src/prefs";
 import { canPreview, SiteThumb } from "@/src/SiteThumb";
 import { theme } from "@/src/theme";
 import { ErrorBox } from "@/src/ui";
+import { UpdateCard } from "@/src/update";
 
 const IDEAS = ["firm", "picture", "booking", "prices", "menu", "calc"];
 
@@ -88,6 +89,7 @@ export default function HomeScreen() {
       >
         <Image source={require("../../assets/images/logo.png")} style={s.logo} resizeMode="contain" accessibilityLabel="Forge AI" />
         <Text style={s.title}>{t("home.title")}</Text>
+        <UpdateCard />
 
         <Composer
           value={draft} onChange={setDraft} onSubmit={start} onError={setErr} busy={busy} tall inputRef={input}

@@ -14,5 +14,6 @@ code=$?
 adb exec-out screencap -p > sonuc/son.png
 adb shell uiautomator dump /sdcard/u.xml && adb pull /sdcard/u.xml sonuc/son.xml
 adb logcat -d > sonuc/logcat.txt
-if grep -E "FATAL EXCEPTION|ReactNativeJS.*(Error|Exception)" sonuc/logcat.txt; then echo "Uygulamada hata var"; code=1; fi
+# Emülatörde Google servisi yok; bildirim kaydının olmaması beklenir ve uygulamayı durdurmamalı.
+if grep -E "FATAL EXCEPTION|ReactNativeJS.*(Error|Exception)" sonuc/logcat.txt | grep -v "bildirim kaydı"; then echo "Uygulamada hata var"; code=1; fi
 exit $code

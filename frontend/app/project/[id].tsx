@@ -15,6 +15,7 @@ import { t, useLocale } from "@/src/i18n";
 import { Mark } from "@/src/Mark";
 import { Markdown } from "@/src/Markdown";
 import { canPreview, SiteThumb } from "@/src/SiteThumb";
+import { push, setOpenProject } from "@/src/notify";
 import { Pictures } from "@/src/Pictures";
 import { theme } from "@/src/theme";
 import { ConfirmSheet, ErrorBox, IconButton, Sheet, SheetRow } from "@/src/ui";
@@ -56,6 +57,12 @@ export default function ChatScreen() {
   const [err, setErr] = useState<string | null>(null);
   const scrollRef = useRef<ScrollView>(null);
   const inputRef = useRef<TextInput>(null);
+  // Kullanıcı yukarı çıkıp okuyorsa yazı geldikçe aşağı çekilmez; en alttaysa altta kalır.
+  const atEnd = useRef(true);
+  const dragging = useRef(false);
+  const stick = useCallback(() => {
+    if (atEnd.current) scrollRef.current?.scrollToEnd({ animated: false });
+  }, []);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -114,7 +121,7 @@ export default function ChatScreen() {
           }
           if (j.status !== "pending") break;
           setJob(j);
-          await new Promise((r) => setTimeout(r, 1000));
+          await new Promise((r) => setTimeout(r, 600));
         }
         if (!j || !alive.current) return;
         const good = j.status === "done";
@@ -169,6 +176,10 @@ export default function ChatScreen() {
       images: d.images.map((x, i) => ({ id: `${local}-${i}`, path: "", url: x.uri })),
     }]);
     setPosting((n) => n + 1);
+    // Klavye ve liste yerleşimi oturunca yeni mesaj mutlaka görünsün.
+    atEnd.current = true;
+    dragging.current = false;
+    for (const ms of [0, 120, 400]) setTimeout(stick, ms);
     line.current = line.current.then(() => post(d, content, local)).finally(() => setPosting((n) => n - 1));
   };
 
@@ -181,6 +192,8 @@ export default function ChatScreen() {
       const { job_id, user_message } = await api.sendMessage(id, content, images.map((x) => x.asset!.id), d.files);
       setMessages((prev) => [...prev.filter((m) => m.id !== local && m.id !== user_message.id), user_message]);
       void follow(job_id);
+      // İzin, işe yarayacağı anda istenir: ilk istek gönderildikten sonra.
+      void push.sync(true);
     } catch (e: any) {
       // Gönderilemeyen mesaj kaybolmasın: kutuya geri konur, yeni yazılanın önüne.
       setErr(e?.message ?? t("errors.sendFailed"));
@@ -213,6 +226,12 @@ export default function ChatScreen() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, loading]));
+
+  // Bu sohbet ekrandayken kendi bildirimi ötmesin.
+  useFocusEffect(useCallback(() => {
+    setOpenProject(id);
+    return () => setOpenProject(null);
+  }, [id]));
 
   const attempt = async (work: () => Promise<unknown>) => {
     setSheet(null);
@@ -293,7 +312,15 @@ export default function ChatScreen() {
         ) : (
           <ScrollView
             ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={s.list}
-            onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
+            onContentSizeChange={stick} onLayout={stick} scrollEventThrottle={32}
+            onScroll={(e) => {
+              const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+              const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 90;
+              // Klavye açılınca da kayma olayı gelir; alttan ayrılma yalnız parmakla olur.
+              if (near) atEnd.current = true;
+              else if (dragging.current || Platform.OS === "web") atEnd.current = false;
+            }}
+            onScrollBeginDrag={() => { dragging.current = true; }} onMomentumScrollEnd={() => { dragging.current = false; }}
           >
             {messages.length === 0 && !busy && (
               <View style={s.intro}>
@@ -306,7 +333,7 @@ export default function ChatScreen() {
             {messages.filter((m) => !m.queued).map((m) => m.role === "user" ? (
               <UserBubble key={m.id} message={m} />
             ) : (
-              <Reply key={m.id} text={m.content}>
+              <Reply key={m.id} text={m.content} model={m.model}>
                 {!!m.images?.length && <Pictures items={m.images} attempt={attempt} />}
                 <FileCard
                   files={(m.file_ids ?? []).map((f) => files[f]).filter(Boolean)}
@@ -314,6 +341,7 @@ export default function ChatScreen() {
                   last={m.id === lastWithFiles}
                   onOpen={(f) => router.push(`/file/${f}`)} onAll={() => setSheet("files")} onPreview={openPreview} onZip={() => attempt(() => downloadZip(id))}
                 />
+                {m.memories?.map((x) => <Learned key={x.id} note={x} />)}
               </Reply>
             ))}
 
@@ -369,7 +397,7 @@ function UserBubble({ message: m, onCancel }: { message: Message; onCancel?: () 
   );
 }
 
-function Reply({ text, children }: { text: string; children?: React.ReactNode }) {
+function Reply({ text, model, children }: { text: string; model?: string | null; children?: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     await Clipboard.setStringAsync(text);
@@ -380,11 +408,36 @@ function Reply({ text, children }: { text: string; children?: React.ReactNode })
     <View style={{ gap: 8 }}>
       <View style={s.author}>
         <Mark size={20} />
-        <Text style={s.authorText}>Forge</Text>
+        <Text style={s.authorText} numberOfLines={1}>Forge{!!model && <Text style={s.by}>{"  "}{t("chat.by", { model })}</Text>}</Text>
         <IconButton icon={copied ? "checkmark" : "copy-outline"} color={copied ? theme.color.success : theme.color.textFaint} label={t("file.copy")} onPress={copy} />
       </View>
       <Markdown text={text} />
       {children}
+    </View>
+  );
+}
+
+/** Forge'un kendiliğinden kaydettiği not; yanlışsa hemen geri alınır. */
+function Learned({ note }: { note: { id: string; content: string } }) {
+  const [gone, setGone] = useState(false);
+  const undo = async () => {
+    try {
+      await api.deleteMemory(note.id);
+      setGone(true);
+    } catch {}
+  };
+  return (
+    <View style={s.learned} testID="learned">
+      <Ionicons name="bookmark-outline" size={17} color={theme.color.textDim} />
+      <View style={{ flex: 1 }}>
+        <Text style={s.learnedLabel}>{t(gone ? "memory.undone" : "memory.saved")}</Text>
+        <Text style={[s.learnedText, gone && { textDecorationLine: "line-through", color: theme.color.textFaint }]}>{note.content}</Text>
+      </View>
+      {!gone && (
+        <Pressable testID="learned-undo" accessibilityRole="button" onPress={undo} hitSlop={12}>
+          <Text style={s.actionText}>{t("memory.undo")}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -486,8 +539,12 @@ const s = StyleSheet.create({
   userText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 16, lineHeight: 24 },
   author: { flexDirection: "row", alignItems: "center", gap: 9, minHeight: 28 },
   authorText: { flex: 1, color: theme.color.text, fontFamily: theme.font.strong, fontSize: 15 },
+  by: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13.5 },
   thinking: { color: theme.color.textDim, fontFamily: theme.font.medium, fontSize: 15, flexShrink: 1 },
   seconds: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 14 },
+  learned: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6, paddingVertical: 10, paddingHorizontal: 14, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.color.border },
+  learnedLabel: { color: theme.color.textFaint, fontFamily: theme.font.body, fontSize: 13 },
+  learnedText: { color: theme.color.text, fontFamily: theme.font.body, fontSize: 15, lineHeight: 21 },
   card: { backgroundColor: theme.color.surface2, borderRadius: theme.radius.lg, overflow: "hidden", marginTop: 8 },
   file: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 16 },
   filePath: { flex: 1, color: theme.color.text, fontFamily: theme.font.medium, fontSize: 15 },

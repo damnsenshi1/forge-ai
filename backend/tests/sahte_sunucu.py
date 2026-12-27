@@ -64,12 +64,14 @@ async def sahte(client, m, messages, light=False):
     if "resim yap" in str(messages[-1]["content"]):
         yield "Resmini çizdim.\n\n===IMAGE: gorseller/manzara.jpg | 1280x720===\nA calm landscape\n===END IMAGE===\n"
         return
+    # Yalnız ilk cevap yavaştır (araya mesaj girebilsin); düzeltme isteği ve sonrakiler hızlı.
+    hiz = float(os.environ.pop("SAHTE_HIZ", "0.12"))
     # Projede resim varsa sayfaya gerçek yoluyla konur.
     resimler = re.findall(r"^- (gorseller/\S+)$", str(messages[-1]["content"]).replace("\\n", "\n"), re.M)
     etiket = "".join(f'<img class="logo" src="{r}" height="54">' for r in resimler[:2])
     cevap = CEVAP.replace("<header>", "<header>" + etiket)
     for i in range(0, len(cevap), 40):
-        await asyncio.sleep(float(os.environ.get("SAHTE_HIZ", "0.12")))
+        await asyncio.sleep(hiz)
         yield cevap[i:i + 40]
 
 

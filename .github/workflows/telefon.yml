@@ -2,9 +2,10 @@
 name: Telefon denemesi
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    branches: [main, "deneme/**"]
-    paths: ["frontend/**", ".github/workflows/telefon.yml"]
+    branches: ["deneme/**"]
+    paths: ["frontend/**", "backend/tests/sahte_sunucu.py", ".github/workflows/telefon.yml"]
 permissions:
   contents: write
 concurrency: { group: "telefon-${{ github.ref }}", cancel-in-progress: true }
@@ -14,6 +15,7 @@ jobs:
     timeout-minutes: 35
     env:
       EXPO_PUBLIC_BACKEND_URL: http://10.0.2.2:8011
+      EXPO_PUBLIC_UPDATE_URL: http://10.0.2.2:8011/surum.json
       MAESTRO_CLI_NO_ANALYTICS: "1"
     steps:
       - uses: actions/checkout@v4

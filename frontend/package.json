@@ -1,7 +1,7 @@
 {
   "name": "forge-ai",
   "main": "expo-router/entry",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
@@ -29,9 +29,11 @@
     "expo-image": "3.0.11",
     "expo-image-manipulator": "~14.0.8",
     "expo-image-picker": "~17.0.11",
+    "expo-intent-launcher": "~13.0.8",
     "expo-linear-gradient": "15.0.8",
     "expo-linking": "8.0.12",
     "expo-navigation-bar": "~5.0.10",
+    "expo-notifications": "~0.32.17",
     "expo-router": "6.0.24",
     "expo-secure-store": "15.0.8",
     "expo-sharing": "~14.0.8",

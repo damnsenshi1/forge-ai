@@ -1,0 +1,5 @@
+Cevap hazır olunca bildirim gelir.
+Yeni sürümleri artık uygulamanın içinden kurabilirsin.
+Forge firman ve tercihlerin hakkında söylediklerini kendisi hatırlar.
+Cevabı hangi modelin yazdığı görünür.
+Forge önce ne yapacağını söyler, sonra yapar; cevaplar daha hızlı başlar.
